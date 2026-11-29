@@ -3,7 +3,8 @@ import { z } from "zod";
 import { anthropicMessagesApi } from "@earendil-works/pi-ai/api/anthropic-messages.lazy";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
 import { openAIResponsesApi } from "@earendil-works/pi-ai/api/openai-responses.lazy";
-import type { Context, Model, Tool } from "@earendil-works/pi-ai";
+import type { AssistantMessage, Context, Model, Tool } from "@earendil-works/pi-ai";
+import { isRetryableAssistantError, retryAssistantCall } from "@earendil-works/pi-ai/utils/retry";
 import { canvasOperations, canvasSchemas } from "@toonflow/tool-canvas/runtime";
 
 const apis = {
@@ -192,4 +193,35 @@ test("Anthropic 原有严格模式仍保留约束", async () => {
   expect(result.stopReason).toBe("stop");
   expect(sent.strict).toBe(true);
   expect(sent.input_schema).toEqual(parameters);
+});
+
+function retryMessage(stopReason: AssistantMessage["stopReason"], errorMessage?: string): AssistantMessage {
+  return {
+    role: "assistant",
+    content: [],
+    api: "anthropic-messages",
+    provider: "anthropic",
+    model: "test",
+    usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+    stopReason,
+    errorMessage,
+    timestamp: 0,
+  };
+}
+
+test("retries a temporary service failure up to five times", async () => {
+  const errorMessage = "The service is temporarily unavailable. Please retry later.";
+  const firstFailure = retryMessage("error", errorMessage);
+  expect(isRetryableAssistantError(firstFailure)).toBe(true);
+  const maintenanceFailure = retryMessage("error", '503: {"message":"Service is being updated. Please retry later.","type":"server_error","code":"service_updating"}');
+  expect(isRetryableAssistantError(maintenanceFailure)).toBe(true);
+
+  let attempts = 0;
+  const result = await retryAssistantCall(async () => {
+    attempts++;
+    return attempts <= 5 ? firstFailure : retryMessage("stop");
+  }, { enabled: true, maxRetries: 5, baseDelayMs: 0 }, undefined);
+
+  expect(attempts).toBe(6);
+  expect(result.stopReason).toBe("stop");
 });
