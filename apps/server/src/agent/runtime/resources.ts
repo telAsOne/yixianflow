@@ -10,7 +10,7 @@ import { readProductionTasks } from "@/agent/tools/productionTask";
 
 export async function createAgentResources(cwd: string, tools: ToolDefinition[], settings = SettingsManager.inMemory({
   // ACT: 仅由会话层恢复当前模型步骤，避免供应商内部重试与外层重试叠加。
-  retry: { maxRetries: 2, baseDelayMs: 2000, provider: { maxRetries: 0 } },
+  retry: { maxRetries: 5, baseDelayMs: 2000, provider: { maxRetries: 0 } },
 }), instructions = "") {
   const savedPrompt = getSettings().agentSystemPrompt;
   const systemPrompt = typeof savedPrompt === "string" ? savedPrompt : undefined;
