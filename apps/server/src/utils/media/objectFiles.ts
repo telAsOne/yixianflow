@@ -1,11 +1,13 @@
 import * as local from "@toonflow/file";
-import type { Dirent, PathLike, Stats } from "node:fs";
+import type { Dir, Dirent, PathLike, Stats } from "node:fs";
 import { basename, dirname, isAbsolute, resolve } from "node:path";
 import { PassThrough, Readable, Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import {
   objectChildren,
+  objectChildDirectories,
   objectConfig,
+  objectDirectoryExists,
   objectDirectoryPath,
   objectFile,
   objectFilePath,
@@ -25,7 +27,7 @@ export * from "@toonflow/file";
 class mediaStats implements Stats {
   dev = 0;
   ino = 0;
-  mode = 0o100600;
+  mode: number;
   nlink = 1;
   uid = 0;
   gid = 0;
@@ -41,16 +43,17 @@ class mediaStats implements Stats {
   mtime: Date;
   ctime: Date;
   birthtime: Date;
-  constructor(record: ObjectFileRecord) {
+  constructor(record: Pick<ObjectFileRecord, "size" | "modified">, private readonly directory = false) {
+    this.mode = directory ? 0o040700 : 0o100600;
     this.size = record.size;
     this.atimeMs = this.mtimeMs = this.ctimeMs = this.birthtimeMs = record.modified;
     this.atime = this.mtime = this.ctime = this.birthtime = new Date(record.modified);
   }
   isFile() {
-    return true;
+    return !this.directory;
   }
   isDirectory() {
-    return false;
+    return this.directory;
   }
   isBlockDevice() {
     return false;
@@ -88,15 +91,15 @@ class mediaDirent implements Dirent {
   name: string;
   parentPath: string;
   path: string;
-  constructor(record: ObjectFileRecord, path: string) {
-    this.name = basename(record.path);
+  constructor(name: string, path: string, private readonly directory = false) {
+    this.name = name;
     this.parentPath = this.path = path;
   }
   isFile() {
-    return true;
+    return !this.directory;
   }
   isDirectory() {
-    return false;
+    return this.directory;
   }
   isBlockDevice() {
     return false;
@@ -119,20 +122,77 @@ async function recordFor(path: PathLike | local.FileHandle) {
   return typeof path === "string" ? objectFile(resolve(path)) : undefined;
 }
 
+function objectDirectoryHandle(path: string, entries: Dirent[]): Dir {
+  let offset = 0;
+  let closed = false;
+  const next = () => {
+    if (closed) throw Object.assign(new Error("Directory handle was closed"), { code: "ERR_DIR_CLOSED" });
+    return entries[offset++] ?? null;
+  };
+  const directory = {
+    path,
+    close(callback?: (error: NodeJS.ErrnoException | null) => void) {
+      closed = true;
+      if (callback) {
+        queueMicrotask(() => callback(null));
+        return;
+      }
+      return Promise.resolve();
+    },
+    closeSync() { closed = true; },
+    async [Symbol.asyncDispose]() { closed = true; },
+    [Symbol.dispose]() { closed = true; },
+    read(callback?: (error: NodeJS.ErrnoException | null, entry: Dirent | null) => void) {
+      if (callback) {
+        queueMicrotask(() => {
+          let entry: Dirent | null;
+          try { entry = next(); }
+          catch (error) { callback(error as NodeJS.ErrnoException, null); return; }
+          callback(null, entry);
+        });
+        return;
+      }
+      return Promise.resolve().then(next);
+    },
+    readSync: next,
+    async *[Symbol.asyncIterator]() {
+      try {
+        while (true) {
+          const entry = next();
+          if (entry === null) return;
+          yield entry;
+        }
+      } finally { closed = true; }
+    },
+  };
+  return directory as unknown as Dir;
+}
+
 export const lstat: typeof local.lstat = (async (path: PathLike, options?: unknown) => {
   const record = await recordFor(path);
   if (record) return new mediaStats(record);
-  return local.lstat(path, options as Parameters<typeof local.lstat>[1]);
+  try { return await local.lstat(path, options as Parameters<typeof local.lstat>[1]); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT" || typeof path !== "string" || !(await objectDirectoryExists(resolve(path)))) {
+      throw error;
+    }
+    return new mediaStats({ size: 0, modified: Date.now() }, true);
+  }
 }) as typeof local.lstat;
 export const stat: typeof local.stat = (async (path: PathLike, options?: unknown) => {
   const record = await recordFor(path);
-  return record
-    ? new mediaStats(record)
-    : local.stat(path, options as Parameters<typeof local.stat>[1]);
+  if (record) return new mediaStats(record);
+  try { return await local.stat(path, options as Parameters<typeof local.stat>[1]); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT" || typeof path !== "string" || !(await objectDirectoryExists(resolve(path)))) {
+      throw error;
+    }
+    return new mediaStats({ size: 0, modified: Date.now() }, true);
+  }
 }) as typeof local.stat;
 
 export const realpath: typeof local.realpath = (async (path: PathLike, options?: unknown) => {
-  if (await recordFor(path)) {
+  if (await recordFor(path) || (typeof path === "string" && await objectDirectoryExists(resolve(path)))) {
     const name = resolve(String(path));
     return options === "buffer" ||
       (typeof options === "object" &&
@@ -146,7 +206,7 @@ export const realpath: typeof local.realpath = (async (path: PathLike, options?:
 }) as typeof local.realpath;
 
 export const access: typeof local.access = async (path, mode) => {
-  if (await recordFor(path)) return;
+  if (await recordFor(path) || (typeof path === "string" && await objectDirectoryExists(resolve(path)))) return;
   return local.access(path, mode);
 };
 
@@ -232,16 +292,27 @@ export const opendir: typeof local.opendir = (async (
   path: PathLike,
   options?: Parameters<typeof local.opendir>[1],
 ) => {
-  const directory = await local.opendir(path, options);
-  if (typeof path !== "string" || objectDirectoryPath(resolve(path)) === undefined)
-    return directory;
-  const remote = await objectChildren(resolve(path));
-  if (!remote.length) return directory;
-  const names = new Map(remote.map((record) => [basename(record.path), record]));
+  if (typeof path !== "string" || objectDirectoryPath(resolve(path)) === undefined || !(await objectConfig())) return local.opendir(path, options);
+  const absolute = resolve(path);
+  const [remote, childDirectories] = await Promise.all([objectChildren(absolute), objectChildDirectories(absolute)]);
+  let directory: Dir;
+  try { directory = await local.opendir(path, options); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT" || (!remote.length && !childDirectories.length)) throw error;
+    return objectDirectoryHandle(String(path), [
+      ...childDirectories.map(name => new mediaDirent(name, String(path), true)),
+      ...remote.map(record => new mediaDirent(basename(record.path), String(path))),
+    ]);
+  }
+  if (!remote.length && !childDirectories.length) return directory;
+  const names = new Map<string, Dirent>([
+    ...childDirectories.map(name => [name, new mediaDirent(name, String(path), true)] as const),
+    ...remote.map(record => [basename(record.path), new mediaDirent(basename(record.path), String(path))] as const),
+  ]);
   const iterator = directory[Symbol.asyncIterator].bind(directory);
   directory[Symbol.asyncIterator] = async function* () {
     for await (const entry of iterator()) if (!names.has(entry.name)) yield entry;
-    for (const record of names.values()) yield new mediaDirent(record, path);
+    for (const entry of names.values()) yield entry;
     return undefined;
   };
   return directory;
@@ -500,10 +571,16 @@ export const rm: typeof local.rm = async (path, options) => {
       (await objectConfig())
     ) {
       const removeChildren = async (directory: string): Promise<void> => {
-        for await (const entry of await opendir(directory)) {
+        const entries = await opendir(directory).catch((error: NodeJS.ErrnoException) => {
+          if (error.code !== "ENOENT") throw error;
+        });
+        if (!entries) return;
+        for await (const entry of entries) {
           const child = resolve(directory, entry.name);
-          if (entry.isDirectory()) await removeChildren(child);
-          else if (entry.isFile()) await unlink(child);
+          try {
+            if (entry.isDirectory()) await removeChildren(child);
+            else if (entry.isFile()) await unlink(child);
+          } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
         }
       };
       await removeChildren(path);
