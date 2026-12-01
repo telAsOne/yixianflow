@@ -160,7 +160,7 @@ export async function resolveWorkspacePath(root: string, path: string, allowMiss
     const resolved = await resolveWorkspacePath(privateRoot, scopedPath || ".", allowMissingParents);
     return { directory: root, path: resolved.path };
   }
-  const target = resolve(root, path);
+  const target = resolve(root, normalizedPath);
   const info = await lstat(target).catch((err: NodeJS.ErrnoException) => { if (err.code === "ENOENT") return null; throw err; });
   if (info?.isSymbolicLink()) throw Object.assign(new Error("不能通过符号链接操作文件"), { status: 403 });
   let parent = dirname(target);
