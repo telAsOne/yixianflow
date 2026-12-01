@@ -421,9 +421,14 @@ export async function cleanRecycleEntries(directory: string, ids?: string[], req
         for (const root of ownedRoots(record)) {
           if (roots.has(normalized(root))) { retained = true; continue; }
           if (removed.has(root)) continue;
-          const size = await treeBytes(directory, root);
-          const target = await resolveWorkspacePath(directory, root, true);
-          await rm(target.path, { recursive: true, force: true });
+          let size = 0;
+          try {
+            size = await treeBytes(directory, root);
+            const target = await resolveWorkspacePath(directory, root, true);
+            await rm(target.path, { recursive: true, force: true });
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+          }
           freedBytes += size;
           removed.add(root);
         }
