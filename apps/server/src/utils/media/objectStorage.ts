@@ -239,6 +239,24 @@ export async function objectChildren(path: string): Promise<ObjectFileRecord[]> 
   return rows.map(normalizeRecord);
 }
 
+export async function objectDirectoryExists(path: string): Promise<boolean> {
+  const name = objectDirectoryPath(path);
+  if (name === undefined || !(await objectConfig())) return false;
+  await ready();
+  const prefix = name + "/";
+  const [row] = await getWebDatabase()`SELECT 1 FROM yixianflow.mediaFiles WHERE left(path,length(${prefix}))=${prefix} LIMIT 1`;
+  return !!row;
+}
+
+export async function objectChildDirectories(path: string): Promise<string[]> {
+  const name = objectDirectoryPath(path);
+  if (name === undefined || !(await objectConfig())) return [];
+  await ready();
+  const prefix = name + "/";
+  const rows = await getWebDatabase()`SELECT DISTINCT split_part(substr(path,length(${prefix})+1),'/',1) AS name FROM yixianflow.mediaFiles WHERE left(path,length(${prefix}))=${prefix} AND strpos(substr(path,length(${prefix})+1),'/')>0 ORDER BY name`;
+  return rows.map((row: { name: string }) => String(row.name));
+}
+
 function allowedKey(config: ObjectConfig, key: string) {
   return (
     !key.startsWith("/") &&

@@ -154,7 +154,7 @@ async function treeBytes(directory: string, path: string): Promise<number> {
   if (info.isSymbolicLink() || !info.isFile() && !info.isDirectory()) failure("素材目录含有符号链接或特殊文件，已停止清理", 422);
   if (info.isFile()) return info.size;
   let bytes = 0;
-  for (const entry of await readdir(target.path)) bytes += await treeBytes(directory, `${path}/${entry}`);
+  for (const entry of await readdir(target.path).catch(missing) ?? []) bytes += await treeBytes(directory, `${path}/${entry}`);
   return bytes;
 }
 
