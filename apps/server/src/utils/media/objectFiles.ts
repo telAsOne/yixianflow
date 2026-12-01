@@ -586,7 +586,11 @@ export const rm: typeof local.rm = async (path, options) => {
       await removeChildren(path);
     }
   }
-  return local.rm(path, options);
+  try { return await local.rm(path, options); }
+  catch (error) {
+    if (options?.force && (error as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw error;
+  }
 };
 
 export function createReadStream(
