@@ -197,7 +197,9 @@ flow.onConnectEnd((event) => {
   const point = "changedTouches" in event ? event.changedTouches[0] : event;
   if (!point) return;
   const target = document.elementFromPoint(point.clientX, point.clientY);
-  if (!target?.classList.contains("vue-flow__pane") || !flow.vueFlowRef.value?.contains(target)) return;
+  const groupTarget = target?.closest(".vue-flow__node-canvasGroup");
+  const releasedOnPane = target?.classList.contains("vue-flow__pane");
+  if ((!releasedOnPane && !groupTarget) || !flow.vueFlowRef.value?.contains(target)) return;
   void openMenu(event, true, [], { node, id: handle.id, type: handle.type, start: { ...handle } });
 });
 
