@@ -66,6 +66,8 @@ export async function initializeWebStore() {
     hash TEXT PRIMARY KEY, "userId" INTEGER NOT NULL REFERENCES yixianflow.users(id),
     "expiresAt" TIMESTAMPTZ NOT NULL, "seenAt" TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
   )`;
+  // 旧会话按签发时的时限处理，空闲超时的旧 Cookie 不会因此恢复有效。
+  await sql`ALTER TABLE yixianflow.sessions ADD COLUMN IF NOT EXISTS "extendedLogin" BOOLEAN NOT NULL DEFAULT false`;
   await sql`ALTER TABLE yixianflow.sessions ADD COLUMN IF NOT EXISTS id UUID NOT NULL DEFAULT gen_random_uuid()`;
   await sql`ALTER TABLE yixianflow.sessions ADD COLUMN IF NOT EXISTS "userAgent" TEXT NOT NULL DEFAULT ''`;
   await sql`CREATE UNIQUE INDEX IF NOT EXISTS "sessionsId" ON yixianflow.sessions (id)`;

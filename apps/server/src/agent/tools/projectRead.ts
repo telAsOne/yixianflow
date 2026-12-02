@@ -3,8 +3,7 @@ import { z } from "zod";
 import { createReadToolDefinition, defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { ToolFiles } from "@toonflow/tools-scaffold/runtime";
 import { isWebMode, requireWebAccount, webContext } from "@/lib/webContext";
-import { readWebAccount } from "@/utils/web/auth";
-import { getWebDatabase } from "@/utils/web/store";
+import { readWebSessionByHash } from "@/utils/web/auth";
 import { getWebProject, listWebProjects, requireProjectAgentRead, resolveWebProject } from "@/utils/web/projects";
 import { listProjectActivity, listProjectAgentMembers } from "@/utils/web/collaboration";
 import { getProjectAgentDirectory, resolveWorkspacePath } from "@/utils/workspace/files";
@@ -46,13 +45,10 @@ export async function createProjectReadTool(cwd: string, filesForDirectory: (dir
       const args = parameters.parse(params);
       const current = webContext.getStore();
       if (!current) throw Object.assign(new Error("请先登录"), { status: 401 });
-      const [session] = await getWebDatabase()`SELECT "userId" FROM yixianflow.sessions
-        WHERE hash = ${current.sessionHash} AND "userId" = ${current.account.user.id} AND "expiresAt" > CURRENT_TIMESTAMP
-          AND "seenAt" > CURRENT_TIMESTAMP - INTERVAL '30 minutes'`;
-      if (!session) throw Object.assign(new Error("登录已失效，请重新登录"), { status: 401 });
-      const account = await readWebAccount(session.userId, process.env.appVersion || "2.0.0");
-      if (!account) throw Object.assign(new Error("账号已失效"), { status: 401 });
-      return webContext.run({ ...current, ...account }, async () => {
+      const session = await readWebSessionByHash(current.sessionHash, process.env.appVersion || "2.0.0");
+      if (!session || session.account.user.id !== current.account.user.id)
+        throw Object.assign(new Error("登录已失效，请重新登录"), { status: 401 });
+      return webContext.run(session, async () => {
         let details: unknown;
         if (args.action === "projects") {
           details = (await listWebProjects()).filter(item => ["owner", "admin"].includes(item.role));

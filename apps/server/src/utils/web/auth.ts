@@ -9,6 +9,10 @@ import { decryptWebSecret, encryptWebSecret, getWebDatabase, getWebOrigin, getWe
 const sessionCookie = "__Host-yixianflow";
 const loginCookie = "__Host-yixianflowLogin";
 const cookieOptions = { httpOnly: true, secure: true, sameSite: "lax", path: "/" } as const;
+// 普通账号可跨工作日保留会话，能管理其他用户项目的账号仍使用较短的会话。
+const ordinaryWebRole = 1;
+const extendedSessionSeconds = 7 * 24 * 60 * 60;
+const shortSessionSeconds = 12 * 60 * 60;
 const webAccountSchema = accountInfoSchema.extend({ user: userSchema.extend({ role: z.number().int(), status: z.number().int() }) });
 // ACT: 账户身份按凭据缓存 1 分钟并合并并发校验；平台停用账户最多延迟 1 分钟生效，需要即时生效时改由平台主动通知失效。
 const webUserCacheTime = 60_000;
@@ -62,28 +66,38 @@ function readCookie(req: Request, name: string) {
   return /^[A-Za-z0-9_-]{43}$/.test(value) ? value : undefined;
 }
 
+function activeWebSessionCondition() {
+  return getWebDatabase()`"expiresAt" > CURRENT_TIMESTAMP AND "seenAt" > CURRENT_TIMESTAMP -
+    CASE WHEN "extendedLogin" THEN INTERVAL '24 hours' ELSE INTERVAL '30 minutes' END`;
+}
+
 export async function readWebSession(req: Request) {
   const token = readCookie(req, sessionCookie);
   if (!token) return;
+  return readWebSessionByHash(hashWebToken(token), req.app.locals.appVersion || process.env.appVersion || "2.0.0", true);
+}
+
+export async function readWebSessionByHash(sessionHash: string, version: string, touch = false) {
   const sql = getWebDatabase();
-  const sessionHash = hashWebToken(token);
   // 每次仍读数据库确认撤销与过期，活跃时间最多每分钟写一次。
   const [session] = await sql`WITH currentSession AS MATERIALIZED (
-      SELECT hash, "userId" FROM yixianflow.sessions WHERE hash = ${sessionHash} AND "expiresAt" > CURRENT_TIMESTAMP
-        AND "seenAt" > CURRENT_TIMESTAMP - INTERVAL '30 minutes'
+      SELECT hash, "userId", "extendedLogin" FROM yixianflow.sessions WHERE hash = ${sessionHash} AND ${activeWebSessionCondition()}
     ), touched AS (
       UPDATE yixianflow.sessions SET "seenAt" = CURRENT_TIMESTAMP FROM currentSession
-      WHERE sessions.hash = currentSession.hash AND sessions."seenAt" <= CURRENT_TIMESTAMP - INTERVAL '1 minute'
-      RETURNING sessions."userId"
-    ) SELECT "userId" FROM currentSession`;
+      WHERE ${touch}::boolean AND sessions.hash = currentSession.hash AND sessions."seenAt" <= CURRENT_TIMESTAMP - INTERVAL '1 minute'
+    ) SELECT "userId", "extendedLogin" FROM currentSession`;
   if (!session) return;
   try {
-    const account = await readWebAccount(session.userId, req.app.locals.appVersion || process.env.appVersion || "2.0.0");
-    return account && { sessionHash, ...account };
+    const account = await readWebAccount(session.userId, version);
+    if (!account) return;
+    if (session.extendedLogin && account.account.user.role !== ordinaryWebRole) {
+      await sql`DELETE FROM yixianflow.sessions WHERE hash = ${sessionHash}`;
+      return;
+    }
+    return { sessionHash, ...account };
   } catch (error) {
     const status = (error as { status?: number }).status;
     if (status !== 401 && status !== 403) throw error;
-    await sql`DELETE FROM yixianflow.sessions WHERE hash = ${sessionHash}`;
   }
 }
 
@@ -94,7 +108,14 @@ export async function readWebAccount(userId: number, version: string) {
   const baseUrl = getBaseUrl();
   const account = credentialSchema.parse(JSON.parse(decryptWebSecret(record.credentials, `account:${baseUrl}:${userId}`)));
   if (account.baseUrl !== baseUrl || account.user.id !== userId) throw new Error("服务端账户凭据不匹配");
-  const accountInfo = await checkWebUser(account, version);
+  const accountInfo = await checkWebUser(account, version).catch(async (error: { status?: number }) => {
+    if (error.status === 401 || error.status === 403) {
+      // 会话共享平台凭据。忽略重新登录前的旧校验结果，避免撤销用新凭据建立的会话。
+      await sql`DELETE FROM yixianflow.sessions WHERE "userId" = ${userId} AND hash NOT LIKE 'mcp:%'
+        AND EXISTS (SELECT 1 FROM yixianflow.users WHERE id = ${userId} AND credentials = ${record.credentials})`;
+    }
+    throw error;
+  });
   account.user = accountInfo.user;
   const name = account.user.display_name || account.user.username;
   if (record.name !== name || record.role !== account.user.role) {
@@ -161,6 +182,8 @@ export async function completeWebLogin(req: Request, res: Response, state: strin
   if (!response.ok || body.success !== true) throw Object.assign(new Error("UnionAIGC 授权失败，请重新登录"), { status: 400 });
   const account = credentialSchema.parse({ ...body.data as object, baseUrl });
   account.user = (await requireWebUser(account, req.app.locals.appVersion || process.env.appVersion || "2.0.0")).user;
+  const extendedLogin = account.user.role === ordinaryWebRole;
+  const sessionSeconds = extendedLogin ? extendedSessionSeconds : shortSessionSeconds;
   const token = randomBytes(32).toString("base64url");
   const oldToken = readCookie(req, sessionCookie);
   await sql.begin(async transaction => {
@@ -172,10 +195,11 @@ export async function completeWebLogin(req: Request, res: Response, state: strin
       ON CONFLICT (id) DO UPDATE SET credentials = EXCLUDED.credentials, name = EXCLUDED.name, role = EXCLUDED.role`;
     if (account.user.role! >= 10) await transaction`UPDATE yixianflow.projectActivity SET "platformOnly" = true WHERE "userId" = ${account.user.id} AND NOT "platformOnly"`;
     await transaction`DELETE FROM yixianflow.sessions WHERE hash = ${hashWebToken(oldToken ?? "")} OR "expiresAt" <= CURRENT_TIMESTAMP`;
-    await transaction`INSERT INTO yixianflow.sessions (hash, "userId", "expiresAt", "userAgent")
-      VALUES (${hashWebToken(token)}, ${account.user.id}, CURRENT_TIMESTAMP + INTERVAL '12 hours', ${(req.get("user-agent") ?? "").slice(0, 512)})`;
+    await transaction`INSERT INTO yixianflow.sessions (hash, "userId", "expiresAt", "extendedLogin", "userAgent")
+      VALUES (${hashWebToken(token)}, ${account.user.id}, CURRENT_TIMESTAMP + ${sessionSeconds}::integer * INTERVAL '1 second',
+        ${extendedLogin}, ${(req.get("user-agent") ?? "").slice(0, 512)})`;
   });
-  res.cookie(sessionCookie, token, { ...cookieOptions, maxAge: 12 * 60 * 60_000 });
+  res.cookie(sessionCookie, token, { ...cookieOptions, maxAge: sessionSeconds * 1000 });
   console.info(`[web] login userId=${account.user.id}`);
 }
 
@@ -197,8 +221,7 @@ export async function listWebSessions() {
   const current = webContext.getStore();
   if (!current) throw Object.assign(new Error("请先登录"), { status: 401 });
   return getWebDatabase()`SELECT id, "userAgent", "seenAt", hash = ${current.sessionHash} AS current FROM yixianflow.sessions
-    WHERE "userId" = ${current.account.user.id} AND "expiresAt" > CURRENT_TIMESTAMP
-      AND hash NOT LIKE 'mcp:%' AND "seenAt" > CURRENT_TIMESTAMP - INTERVAL '30 minutes' ORDER BY "seenAt" DESC`;
+    WHERE "userId" = ${current.account.user.id} AND hash NOT LIKE 'mcp:%' AND ${activeWebSessionCondition()} ORDER BY "seenAt" DESC`;
 }
 
 export async function revokeWebSession(id: string) {
