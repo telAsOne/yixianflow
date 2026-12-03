@@ -4,6 +4,7 @@ import { join, relative } from "node:path";
 import { createHash } from "node:crypto";
 import { mediaProviders, type Provider, type VideoTaskContext, type ImageTaskContext } from "@toonflow/providers";
 import type { GeneratedMedia, MediaGenerationRequest, MediaModel, MediaReference } from "@toonflow/tools-scaffold/runtime";
+import { isMotionTransferModel } from "@toonflow/tool-media-generation/runtime";
 import { getSettings } from "@/utils/conf";
 import { getMediaProvider, listMediaProviders, loadMediaProviderSource, mediaErrorMessage } from "@/utils/media/provider";
 import { lockWorkspaceFiles, resolveWorkspacePath, writeWorkspaceFile } from "@/utils/workspace/files";
@@ -202,7 +203,8 @@ async function generateMediaResult(
   imageTask?: ImageTaskContext,
 ): Promise<GeneratedMedia[]> {
   signal?.throwIfAborted();
-  if (!request.prompt.trim()) invalid("请输入生成提示词");
+  const motionTransfer = mediaType === "video" && isMotionTransferModel(request.providerId, request.modelId);
+  if (!motionTransfer && !request.prompt.trim()) invalid("请输入生成提示词");
   const savedImages = imageTask ? await imageTask.readResult() : undefined;
   const restoring = videoTask?.requestSaved === true || imageTask?.requestSaved === true || !!savedImages;
   if (!restoring) await refreshConfig(false);

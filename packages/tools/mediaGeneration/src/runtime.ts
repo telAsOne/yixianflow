@@ -36,10 +36,14 @@ export const imageGenerationSchema = z.strictObject({
   operationId: z.uuid().optional(),
   size: z.string().trim().min(1).max(64).optional(),
 });
+export function isMotionTransferModel(providerId: string, modelId: string) {
+  return providerId === "yixianVideo" && modelId === "yixian-h3-motion";
+}
+
 export const videoGenerationSchema = z.strictObject({
   ...sharedFields,
   referenceImageUrls: z.array(imageUrl).max(9).optional(),
-  prompt: z.string().min(1).max(100000).refine(value => !!value.trim(), "请输入生成提示词"),
+  prompt: z.string().max(100000),
   operationId: z.uuid().optional(),
   videos: z.array(videoReference).max(64).optional(),
   continuation: z.strictObject({ videoIndex: z.number().int().min(0).max(63), matchColor: z.boolean().optional() }).optional(),
@@ -55,6 +59,9 @@ export const videoGenerationSchema = z.strictObject({
     z.enum(["singleImage", "startEndRequired", "endFrameOptional", "startFrameOptional", "text"]),
     z.array(referenceMode).min(1).max(3),
   ]).optional(),
+}).refine(request => isMotionTransferModel(request.providerId, request.modelId) || !!request.prompt.trim(), {
+  message: "请输入生成提示词",
+  path: ["prompt"],
 });
 export const audioGenerationSchema = z.strictObject({
   providerId: sharedFields.providerId,

@@ -60,6 +60,9 @@
           :disabled="uploadingReferences || zealmanEnqueuing"
           @preview="setReferencePreview"
           @remove="removeReference" />
+        <div v-if="isMotionTransfer" class="motionTransferTools">
+          <el-button size="small" :disabled="uploadingReferences || generating || pendingTask || taskChecking" @click.stop="uploadReferences()">上传素材</el-button>
+        </div>
         <div v-if="frameMode" class="referenceHint">
           {{ selectedMode === "startFrameOptional" ? "仅一张图片时作为尾帧；两张图片按顺序作为首帧、尾帧" : "图片引用按顺序作为首帧、尾帧" }}<template v-if="selectedModel?.referenceImageInput === 'url'">，图片节点在前、下方链接在后</template>
         </div>
@@ -147,7 +150,7 @@
               v-if="!isZealmanU06"
               class="sendButton"
               :icon="generating ? IconPlayerStop : IconArrowUp"
-              :disabled="deleting || uploading || uploadingReferences || taskChecking || (!generating && submissionUnconfirmed) || (!generating && !pendingTask && (!generationPrompt || !selectedModel))"
+              :disabled="deleting || uploading || uploadingReferences || taskChecking || (!generating && submissionUnconfirmed) || (!generating && !pendingTask && ((!generationPrompt && !isMotionTransfer) || !selectedModel))"
               :title="generating ? '停止本地等待' : submissionUnconfirmed ? '提交状态待核查，可在新节点继续' : pendingTask ? '恢复原视频任务' : '生成视频'"
               :aria-label="generating ? '停止本地等待' : submissionUnconfirmed ? '提交状态待核查' : pendingTask ? '恢复原视频任务' : '生成视频'"
               @click="generating ? stopGeneration() : startGeneration().catch((error) => showNodeError(error, '视频生成失败'))">{{ generating ? '停止等待' : submissionUnconfirmed ? '待核查' : pendingTask ? '恢复任务' : '生成' }}</el-button>
@@ -302,9 +305,10 @@ const defaultRatios = ["16:9", "9:16", "1:1", "4:3", "3:4"];
 const selectedModel = computed(() => models.value.find((item) => JSON.stringify([item.providerId, item.modelId]) === data.value.model));
 const audioConfig = computed(() => getVideoAudioConfig(selectedModel.value, data.value.generateAudio));
 const isZealmanU06 = computed(() => selectedModel.value?.providerId === "zealmanH3" && selectedModel.value.modelId === "u06");
-const isH3Prompt = computed(() => selectedModel.value?.providerId === "yixianVideo" && selectedModel.value.modelId.startsWith("yixian-h3-"));
+const isMotionTransfer = computed(() => selectedModel.value?.providerId === "yixianVideo" && selectedModel.value.modelId === "yixian-h3-motion");
+const isH3Prompt = computed(() => selectedModel.value?.providerId === "yixianVideo" && selectedModel.value.modelId.startsWith("yixian-h3-") && !isMotionTransfer.value);
 const h3VideoReferenceLimit = computed(() => Math.max(0, ...(selectedModel.value?.mode ?? []).filter(Array.isArray).flat().filter(item => item.startsWith("videoReference:")).map(item => Number(item.split(":")[1]))));
-const continuationSupported = computed(() => selectedModel.value?.providerId === "yixianVideo" && (selectedModel.value?.mode ?? []).some(mode => Array.isArray(mode)
+const continuationSupported = computed(() => !isMotionTransfer.value && selectedModel.value?.providerId === "yixianVideo" && (selectedModel.value?.mode ?? []).some(mode => Array.isArray(mode)
   && mode.some(item => /^videoReference:[1-9]/.test(item)) && mode.some(item => /^imageReference:[1-9]/.test(item))));
 const h3ReferenceList = computed(() => h3References([...refList.value, ...referenceUrls(selectedModel.value).map(url => ({ source: `url:${url}`, sourceHandle: "out", dataType: "IMAGE" as const, value: { url, mimeType: "image/jpeg" } }))], data.value.h3Prompt, isZealmanU06.value ? zealmanOptions.value?.voices ?? [] : undefined, referenceMentions.value));
 const continuationReference = computed(() => h3ReferenceList.value.find(item => item.id === data.value.h3Prompt.continuation?.referenceId));
@@ -336,6 +340,20 @@ nodeEvent.on("input:continuation", values => {
   else if (previous.some(item => referenceKey(item) === data.value.h3Prompt.continuation?.referenceId)) data.value.h3Prompt.continuation = undefined;
 });
 node.isValidTargetPos = connection => {
+  if (connection.targetHandle === "in" && isMotionTransfer.value) {
+    const duplicate = getEdges.value.some(edge => edge.target === id && edge.targetHandle === "in"
+      && edge.source === connection.source && edge.sourceHandle === connection.sourceHandle);
+    if (duplicate) return true;
+    const source = findNode(connection.source);
+    const output = source?.data.outputs?.[connection.sourceHandle ?? ""];
+    const handle = source?.data.handles?.find((item: NodeHandle) => item.id === connection.sourceHandle && item.type === "source");
+    const types = output?.dataType ?? handle?.dataType;
+    const mediaTypes = Array.isArray(types) ? types : [types];
+    const kind = mediaTypes.length === 1 && mediaTypes[0] === "IMAGE" ? "image"
+      : mediaTypes.length === 1 && mediaTypes[0] === "VIDEO" ? "video" : undefined;
+    if (!kind) return false;
+    return mediaCounts.value[kind] < 1;
+  }
   if (connection.targetHandle !== "continuation") return true;
   const binding = data.value.continuationBinding;
   return !!binding && binding.source === connection.source && binding.sourceHandle === connection.sourceHandle;
@@ -440,6 +458,7 @@ function getMatchingModes(choice?: NodeMediaModel, urls = referenceUrls(choice))
   const counts = { ...mediaCounts.value, image: mediaCounts.value.image + urls.length };
   return (choice?.mode ?? []).filter((mode) => {
     const { image, video, audio } = counts;
+    if (choice?.modelId === "yixian-h3-motion") return image === 1 && video === 1 && audio === 0 && Array.isArray(mode);
     if (Array.isArray(mode)) return image + video + audio > 0 && Object.entries(counts).every(([type, count]) =>
       count <= Number(mode.find((item) => item.startsWith(`${type}Reference:`))?.split(":")[1] ?? 0)
     );
@@ -504,7 +523,7 @@ const reviewInput = computed<PromptReviewInput>(() => {
     content: generationPrompt.value,
     editorPrompt: data.value.prompt,
     context: [data.value.promptReviewMedia ? "审查范围：当前视频节点编辑稿与实际读取的参考素材。严格按素材用途核对，未读取的素材不视为已审查。" : "审查范围：当前视频节点的编辑稿，仅核对文字及文字描述的素材约束。",
-      `生成模型：${selectedModel.value?.label ?? '未选择'}；画幅：${data.value.ratio}；声音能力：${audioConfig.value.description}；生成模式：${JSON.stringify(selectedMode.value ?? '默认')}。`,
+      `生成模型：${selectedModel.value?.label ?? '未选择'}；画幅：${data.value.ratio}；声音能力：${isMotionTransfer.value ? "保留引导视频原声" : audioConfig.value.description}；生成模式：${JSON.stringify(selectedMode.value ?? '默认')}。`,
       `素材数量：图片 ${mediaCounts.value.image + referenceUrls(selectedModel.value).length}，视频 ${mediaCounts.value.video}，音频 ${mediaCounts.value.audio}。`,
       ...(isH3Prompt.value ? [`引用名称与标签：${JSON.stringify(h3ReferenceList.value.map(item => ({ name: item.name, tag: item.value, category: item.category })))}`] : []),
       ...(data.value.continuationBinding ? [
@@ -686,6 +705,15 @@ async function validateReferenceFiles(uploads: { type: string; size: number }[],
   if (continuation && !data.value.h3Prompt.continuation) counts.image++;
   if (counts.image > limits.image) throw new Error("参考图片数量超过当前模型上限，请减少图片");
   if (replacement) counts[replacement.category === "picture" ? "image" : replacement.category as "video" | "audio"]--;
+  if (isMotionTransfer.value) {
+    if (continuation || replacement?.category === "audio" || replacement?.category === "text") throw new Error("角色迁移只接受一张角色图和一个引导视频");
+    const incoming = { image: 0, video: 0 };
+    for (const file of uploads) {
+      const kind = file.type.split("/")[0];
+      if (kind !== "image" && kind !== "video" || ++incoming[kind] + counts[kind] > 1)
+        throw new Error("角色迁移只接受一张角色图和一个引导视频");
+    }
+  }
   for (const file of uploads) {
     const kind = file.type.split("/")[0];
     if (!["image", "video", "audio"].includes(kind) || !limits[kind as keyof typeof limits] || replacement && kind !== (replacement.category === "picture" ? "image" : replacement.category)) throw new Error("当前模型或替换位置不支持此素材类型");
@@ -807,7 +835,13 @@ async function startGeneration() {
   if (uploading.value) throw new Error("视频正在替换，请等待完成");
   if (deleting.value) throw new Error("节点正在删除");
   if (!choice) throw new Error("请先选择视频模型");
-  if (!generationPrompt.value) throw new Error("请输入生成提示词");
+  if (!generationPrompt.value && !isMotionTransfer.value) throw new Error("请输入生成提示词");
+  if (isMotionTransfer.value) {
+    const imageCount = refList.value.filter(item => item.dataType === "IMAGE").length;
+    const videoCount = refList.value.filter(item => item.dataType === "VIDEO").length;
+    if (imageCount !== 1 || videoCount !== 1 || refList.value.some(item => !["IMAGE", "VIDEO"].includes(String(item.dataType))))
+      throw new Error("角色迁移需要一张角色图和一个引导视频");
+  }
   if (isH3Prompt.value) {
     const cameraPresets = h3CameraTagLike.test(generationPrompt.value) ? await getCameraPresets().catch(() => undefined) : undefined;
     const issues = h3PromptIssues(generationPrompt.value, h3ReferenceList.value, data.value.duration ?? 10, cameraPresets).filter(issue => !issue.startsWith("分镜正文"));

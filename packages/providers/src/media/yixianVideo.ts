@@ -21,6 +21,15 @@ const imageSizePixels = new Map([["1K", "1024x1024"], ["2K", "2048x2048"], ["4K"
 const imageSizeLabels = new Map([...imageSizePixels.keys()].flatMap(size => commonImageRatios.map(ratio => [resolveImageSize(size, ratio)!, size] as const)));
 
 export function normalizeMediaModel<T extends ProviderModel>(model: T): T {
+  if (model.type === "video" && model.id === "yixian-h3-motion") {
+    const resolutions = [...new Set([...(model.durationResolutionMap ?? []).flatMap(item => item.resolution), model.defaultResolution].filter((value): value is string => !!value))];
+    const defaultDuration = model.defaultDuration !== undefined && Number.isSafeInteger(model.defaultDuration) && model.defaultDuration >= 1 && model.defaultDuration <= 60 ? model.defaultDuration : 10;
+    return { ...model, label: model.label === model.id ? "YIXIAN H3 动作迁移" : model.label,
+      mode: [["imageReference:1", "videoReference:1"]], minReferenceImages: 1,
+      defaultDuration, durationResolutionMap: [{ duration: Array.from({ length: 60 }, (_, index) => index + 1), resolution: resolutions }],
+      defaultResolution: resolutions.includes(model.defaultResolution ?? "") ? model.defaultResolution : undefined,
+      videoRatios: model.videoRatios, audio: false };
+  }
   // H3 工作流将解码音轨接入视频输出；旧目录的 false 仅表示没有独立开关。
   if (model.type === "video" && ["yixian-h3-u00n", "yixian-h3-u06", "yixian-h3-u08"].includes(model.id)
     && (model.audio === false || model.audio === undefined)) return { ...model, audio: "native" };
@@ -96,10 +105,13 @@ function modelFor(context: ProviderContext, id: string, type: ModelType) {
 
 async function createSnapshot(context: ProviderContext, base: string, headers: Record<string, string>, request: VideoRequest): Promise<YixianSnapshot> {
   const model = modelFor(context, request.model, "video");
-  if (!request.prompt.trim()) throw new Error("请输入生成提示词");
+  const motionTransfer = request.model === "yixian-h3-motion";
+  if (!motionTransfer && !request.prompt.trim()) throw new Error("请输入生成提示词");
   const images = request.images ?? [];
   const videos = request.videos ?? [];
   const audios = request.audios ?? [];
+  if (motionTransfer && (images.length !== 1 || videos.length !== 1 || audios.length > 0 || request.continuation || request.firstFrame || request.lastFrame))
+    throw new Error("角色迁移需要一张角色图和一个引导视频");
   const imageCount = images.length + (request.continuation ? 1 : 0);
   if (request.continuation && (!Number.isSafeInteger(request.continuation.videoIndex) || request.continuation.videoIndex < 0 || !videos[request.continuation.videoIndex]))
     throw new Error("续接来源必须是已添加的视频参考");
@@ -121,6 +133,7 @@ async function createSnapshot(context: ProviderContext, base: string, headers: R
   if (imageCount < (model.minReferenceImages ?? 0)) throw new Error(`此模型至少需要 ${model.minReferenceImages} 张参考图片`);
   if (request.other && Object.keys(request.other).length || request.watermark !== undefined) throw new Error("此模型没有声明这些高级参数");
   const duration = request.duration ?? model.defaultDuration;
+  if (motionTransfer && (!Number.isSafeInteger(duration) || duration! < 1 || duration! > 60)) throw new Error("角色迁移时长须为 1～60 秒");
   const resolution = request.resolution ?? model.defaultResolution;
   const rows = model.durationResolutionMap ?? [];
   if (duration !== undefined && !rows.some(row => row.duration.includes(duration) && (resolution === undefined || row.resolution.includes(resolution))))
@@ -134,7 +147,7 @@ async function createSnapshot(context: ProviderContext, base: string, headers: R
     if (model.audio === undefined) throw new Error("当前模型未声明声音能力，不能用 generateAudio 判断或切换声音");
     if (model.audio === false && request.generateAudio || model.audio === true && !request.generateAudio) throw new Error("声音设置不符合模型声明");
   }
-  const parameters: Record<string, unknown> = { prompt: request.prompt };
+  const parameters: Record<string, unknown> = request.prompt.trim() ? { prompt: request.prompt } : {};
   if (duration !== undefined) parameters.duration = duration;
   if (resolution !== undefined) parameters.resolution = resolution;
   if (request.ratio !== undefined) parameters.aspect_ratio = request.ratio;
