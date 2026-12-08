@@ -96,11 +96,11 @@ function createMediaTools(fetcher: typeof fetch = fetch): ProviderTools["media"]
     },
   };
 }
-async function responseErrorMessage(response: Response, config: Record<string, unknown>) {
-  if (!/json|text|^$/i.test(response.headers.get("content-type") ?? "")) return "";
+async function responseErrorDetails(response: Response, config: Record<string, unknown>) {
+  if (!/json|text|^$/i.test(response.headers.get("content-type") ?? "")) return { message: "", code: "" };
   // Bun 1.3 的 body getter 在 clone 前缓存旧流；先复制，避免供应商随后读到空正文。
   const body = response.clone().body;
-  if (!body) return "";
+  if (!body) return { message: "", code: "" };
   const reader = body.getReader();
   const timer = setTimeout(() => { void reader.cancel().catch(() => {}); }, 3000);
   const decoder = new TextDecoder();
@@ -114,8 +114,15 @@ async function responseErrorMessage(response: Response, config: Record<string, u
       text += decoder.decode(value.subarray(0, 16000 - size), { stream: true });
       size += value.byteLength;
     }
-    return mediaErrorMessage(text + decoder.decode(), config);
-  } catch { return ""; }
+    const raw = text + decoder.decode();
+    let data: unknown = raw;
+    try { data = JSON.parse(raw); } catch { /* ACT: 非 JSON 错误正文按纯文本解析。 */ }
+    const value = data && typeof data === "object" && !Array.isArray(data) ? data as Record<string, unknown> : undefined;
+    const error = value?.error && typeof value.error === "object" && !Array.isArray(value.error)
+      ? value.error as Record<string, unknown> : undefined;
+    const code = value?.error_code ?? error?.code ?? value?.code;
+    return { message: mediaErrorMessage(data, config), code: typeof code === "string" ? code : "" };
+  } catch { return { message: "", code: "" }; }
   finally { clearTimeout(timer); void reader.cancel().catch(() => {}); }
 }
 
@@ -394,7 +401,7 @@ export async function loadMediaProviderSource(source: string, config: Record<str
   ] as const) {
     if (!generate) continue;
     Object.assign(provider, { [name]: async (request: ImageRequest | VideoRequest | AudioRequest) => {
-      let failure: { status?: number; message: string } | undefined;
+      let failure: { status?: number; message: string; code?: string } | undefined;
       let pendingRequests = 0;
       let overlappingRequests = false;
       let requestCount = 0;
@@ -404,7 +411,7 @@ export async function loadMediaProviderSource(source: string, config: Record<str
         failure = undefined;
         try {
           const response = await provider.tool.fetch(input, init);
-          if (!response.ok) failure = { status: response.status, message: await responseErrorMessage(response, provider.config) };
+          if (!response.ok) failure = { status: response.status, ...await responseErrorDetails(response, provider.config) };
           else {
             const readJson = response.json;
             Object.assign(response, { json: async function(this: Response) {
@@ -445,10 +452,12 @@ export async function loadMediaProviderSource(source: string, config: Record<str
         if (!overlappingRequests && failure?.message && matchesFailure) {
           message = [...new Set([...message.split("\n"), ...failure.message.split("\n")])].join("\n").slice(0, 4000);
         }
-        // 明确拒绝的同步图片请求可以结束；超时、冲突、限流仍保留原任务，避免重复计费。
+        // ACT: NewAPI 的系统过载拒绝发生在中继前，可以结束任务；其他 503 仍保留以避免重复计费。
         if (name === "generateImage" && imageTask && !imageTask.requestSaved && imageTask.state.phase === "submitting"
           && !overlappingRequests && requestCount === 1 && failure?.status !== undefined
-          && failure.status >= 400 && failure.status < 500 && ![408, 409, 429].includes(failure.status)) {
+          && ((failure.status >= 400 && failure.status < 500 && ![408, 409, 429].includes(failure.status))
+            || (failure.status === 503 && (failure.code === "service_unavailable"
+              || /^system (?:cpu|memory|disk) overloaded \(current: \d+(?:\.\d+)?%, threshold: \d+%\)$/i.test(failure.message.trim()))))) {
           await imageTask.update({ phase: "failed", error: message, retryAt: undefined });
         }
         if (message === (typeof error === "string" ? error : info?.message)) throw error;
