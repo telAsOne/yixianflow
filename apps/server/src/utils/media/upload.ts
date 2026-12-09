@@ -7,6 +7,7 @@ import { z } from "zod";
 import { t } from "@/lib/i18n";
 import type { MediaReference } from "@toonflow/tools-scaffold/runtime";
 import { requireAccount, getConfigState, platformFetch } from "@/utils/account";
+import { maxImageUploadBytes } from "@/types/account";
 import { resolveWorkspacePath } from "@/utils/workspace/files";
 import { createReferenceCache } from "./referenceCache";
 import { detectMimeType } from "./mimeType";
@@ -48,7 +49,8 @@ export async function preparePlatformReferences(directory: string, references: R
     signal?.throwIfAborted();
     const { path } = await resolveWorkspacePath(directory, reference.path);
     const info = await stat(path);
-    const limit = reference.mediaType === "video" ? Math.min(limits.videoMaxBytes, 20 * 1024 * 1024) : limits[`${reference.mediaType}MaxBytes`];
+    const limit = reference.mediaType === "video" ? Math.min(limits.videoMaxBytes, 20 * 1024 * 1024) :
+      reference.mediaType === "image" ? Math.min(limits.imageMaxBytes, maxImageUploadBytes) : limits.audioMaxBytes;
     if (!info.isFile() || !info.size || info.size > limit) invalid(t`参考素材为空或超过 ${limit / 1024 / 1024} MiB`, 413);
     total += info.size;
     if (reference.mediaType === "video") {

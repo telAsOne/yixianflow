@@ -2,13 +2,15 @@ import { z } from "zod";
 
 export const userSchema = z.object({ id: z.number().int().positive(), username: z.string(), display_name: z.string(),
   role: z.number().int().optional(), status: z.number().int().optional() });
+export const maxImageUploadBytes = 30 * 1024 * 1024;
+
 export const uploadLimitsSchema = z.object({
-  imageMaxBytes: z.number().int().positive().max(20 * 1024 * 1024),
+  imageMaxBytes: z.number().int().positive().max(maxImageUploadBytes),
   audioMaxBytes: z.number().int().positive().max(64 * 1024 * 1024),
   videoMaxBytes: z.number().int().positive().max(512 * 1024 * 1024),
   requestTotalMaxBytes: z.number().int().positive(), maxReferencesPerRequest: z.number().int().positive(),
 });
-export const defaultUploadLimits = { imageMaxBytes: 20 * 1024 * 1024, audioMaxBytes: 64 * 1024 * 1024,
+export const defaultUploadLimits = { imageMaxBytes: maxImageUploadBytes, audioMaxBytes: 64 * 1024 * 1024,
   videoMaxBytes: 100 * 1024 * 1024, requestTotalMaxBytes: 300 * 1024 * 1024, maxReferencesPerRequest: 12 };
 export type UploadLimits = z.infer<typeof uploadLimitsSchema>;
 
