@@ -54,7 +54,7 @@ export default Router().post("/", validateFields({
     const cwd = local.length ? await u.workspace.resolveWorkspace(req, directory!) : "";
     const preview = source ? await uploadContinuationReviewReference(cwd, source, controller.signal, { account, request: reviewFetch }) : undefined;
     const ordinary = local.filter(item => item !== source);
-    const uploaded = ordinary.length ? await uploadPlatformReferences(cwd, ordinary.map(item => ({ path: item.path, mimeType: item.mimeType, mediaType: item.type })), controller.signal, { account, request: reviewFetch }) : [];
+    const uploaded = ordinary.length ? await uploadPlatformReferences(cwd, ordinary.map(item => ({ path: item.path, mimeType: item.mimeType, mediaType: item.type })), controller.signal, { account, request: reviewFetch, maxImagePixels: 32 * 1024 * 1024 }) : [];
     let localIndex = 0;
     const materials = media.map(item => item === source && preview ? {
       id: item.id, type: item.type,

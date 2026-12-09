@@ -17,6 +17,7 @@ type Reference = MediaReference & { mediaType: "image" | "audio" | "video" };
 type UploadOptions = {
   account?: ReturnType<typeof requireAccount>;
   request?: (input: Parameters<typeof fetch>[0], init?: RequestInit) => Promise<Response>;
+  maxImagePixels?: number;
 };
 const assetSchema = z.object({ success: z.literal(true), data: z.object({
   asset: z.object({ id: z.string().min(1).max(2048), media_type: z.enum(["image", "audio", "video"]) }), content_url: z.url({ protocol: /^https$/ }),
@@ -70,6 +71,58 @@ export async function uploadPlatformReferences(directory: string, references: Re
   const account = options?.account ?? requireAccount();
   const request = options?.request ?? platformFetch;
   const prepared = await preparePlatformReferences(directory, references, signal);
+  let temporary: string | undefined;
+  if (options?.maxImagePixels) {
+    // Resize only oversized static PNG review copies; workspace media remains untouched.
+    try {
+      for (const [index, reference] of prepared.entries()) {
+        if (reference.mediaType !== "image" || reference.mimeType !== "image/png") continue;
+        signal?.throwIfAborted();
+        const header = new Uint8Array(await (await objectBlob(reference.path)).slice(0, 512).arrayBuffer());
+        if (header.length < 24) continue;
+        const dimensions = new DataView(header.buffer, header.byteOffset, header.byteLength);
+        if (dimensions.getUint32(0) !== 0x89504e47 || dimensions.getUint32(12) !== 0x49484452 || new TextDecoder().decode(header).includes("acTL")) continue;
+        const width = dimensions.getUint32(16);
+        const height = dimensions.getUint32(20);
+        if (!width || !height || width * height <= options.maxImagePixels) continue;
+        if (!temporary) {
+          const tempRoot = (await resolveWorkspacePath(directory, ".toonflow/reviewReferences", true)).path;
+          await mkdir(tempRoot, { recursive: true });
+          temporary = await mkdtemp(join(tempRoot, "review-"));
+        }
+        const originalPath = reference.path;
+        const processing = await materializeObject(reference.path, signal);
+        try {
+          const ffmpeg = createFfmpeg(directory, { localFiles: processing.path !== reference.path });
+          const scale = Math.sqrt(options.maxImagePixels / (width * height));
+          const targetWidth = Math.floor(width * scale);
+          const targetHeight = Math.floor(height * scale);
+          const output = join(temporary, `${index}.png`);
+          await new Promise<void>((resolve, reject) => {
+            const command = ffmpeg(processing.path).inputOptions("-nostdin", "-protocol_whitelist", "file,pipe", "-threads", "1")
+              .videoFilters(`scale=${targetWidth}:${targetHeight}`).outputOptions("-frames:v", "1", "-n", "-threads", "1").format("image2");
+            const cancel = () => command.kill("SIGKILL");
+            signal?.addEventListener("abort", cancel, { once: true });
+            command.on("start", () => { if (signal?.aborted) cancel(); });
+            command.on("end", () => { signal?.removeEventListener("abort", cancel); resolve(); });
+            command.on("error", error => { signal?.removeEventListener("abort", cancel); reject(error); });
+            command.save(output);
+          });
+          const info = await stat(output);
+          const current = await stat(originalPath);
+          if (current.size !== reference.size || current.mtimeMs !== reference.modified) throw new Error("参考素材已变化，请重新审查");
+          reference.path = output;
+          reference.size = info.size;
+          reference.modified = info.mtimeMs;
+          reference.mimeType = "image/png";
+          reference.name = `${reference.name.replace(/\.[^.]*$/, "")}.png`;
+        } finally { await processing.dispose(); }
+      }
+    } catch (failure) {
+      if (temporary) await rm(temporary, { recursive: true, force: true }).catch(error => console.warn("审查参考图片临时文件清理失败", error));
+      throw failure;
+    }
+  }
   const withCache = createReferenceCache("yixianMedia", { apiUrl: account.baseUrl, userId: account.user.id }, directory, signal);
   return withCache(async cache => {
     const result: Extract<MediaInput, { type: "url" }>[] = [];
@@ -119,6 +172,8 @@ export async function uploadPlatformReferences(directory: string, references: Re
       result.push(uploaded);
     }
     return result;
+  }).finally(async () => {
+    if (temporary) await rm(temporary, { recursive: true, force: true }).catch(error => console.warn("审查参考图片临时文件清理失败", error));
   });
 }
 
