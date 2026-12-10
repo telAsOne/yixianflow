@@ -69,10 +69,29 @@ export async function preparePlatformReferences(directory: string, references: R
   return prepared;
 }
 
+export async function fitReviewImageToUploadLimit<T extends { size: number }>(
+  width: number,
+  height: number,
+  maxPixels: number,
+  maxBytes: number,
+  render: (width: number, height: number, attempt: number) => Promise<T>,
+): Promise<T> {
+  let pixelLimit = Math.min(width * height, maxPixels);
+  for (let attempt = 0; attempt < 10; attempt++) {
+    const scale = Math.sqrt(pixelLimit / (width * height));
+    const output = await render(Math.max(1, Math.floor(width * scale)), Math.max(1, Math.floor(height * scale)), attempt);
+    if (output.size <= maxBytes) return output;
+    pixelLimit = Math.max(1, Math.floor(pixelLimit * 0.7));
+  }
+  throw new Error("Review image cannot be reduced below the platform upload limit");
+}
+
 export async function uploadPlatformReferences(directory: string, references: Reference[], signal?: AbortSignal, options?: UploadOptions): Promise<Extract<MediaInput, { type: "url" }>[]> {
   const account = options?.account ?? requireAccount();
   const request = options?.request ?? platformFetch;
   const prepared = await preparePlatformReferences(directory, references, signal);
+  const { limits } = getConfigState();
+  let totalPreparedBytes = prepared.reduce((total, reference) => total + reference.size, 0);
   let temporary: string | undefined;
   if (options?.maxImagePixels) {
     // Resize only oversized static PNG review copies; workspace media remains untouched.
@@ -96,26 +115,33 @@ export async function uploadPlatformReferences(directory: string, references: Re
         const processing = await materializeObject(reference.path, signal);
         try {
           const ffmpeg = createFfmpeg(directory, { localFiles: processing.path !== reference.path });
-          const scale = Math.sqrt(options.maxImagePixels / (width * height));
-          const targetWidth = Math.floor(width * scale);
-          const targetHeight = Math.floor(height * scale);
-          const output = join(temporary, `${index}.png`);
-          await new Promise<void>((resolve, reject) => {
-            const command = ffmpeg(processing.path).inputOptions("-nostdin", "-protocol_whitelist", "file,pipe", "-threads", "1")
-              .videoFilters(`scale=${targetWidth}:${targetHeight}`).outputOptions("-frames:v", "1", "-n", "-threads", "1").format("image2");
-            const cancel = () => command.kill("SIGKILL");
-            signal?.addEventListener("abort", cancel, { once: true });
-            command.on("start", () => { if (signal?.aborted) cancel(); });
-            command.on("end", () => { signal?.removeEventListener("abort", cancel); resolve(); });
-            command.on("error", error => { signal?.removeEventListener("abort", cancel); reject(error); });
-            command.save(output);
+          const imageByteLimit = Math.min(limits.imageMaxBytes, maxImageUploadBytes, limits.requestTotalMaxBytes - totalPreparedBytes + reference.size);
+          const resized = await fitReviewImageToUploadLimit(width, height, options.maxImagePixels, imageByteLimit, async (targetWidth, targetHeight, attempt) => {
+            const output = join(temporary!, `${index}-${attempt}.png`);
+            await new Promise<void>((resolve, reject) => {
+              const command = ffmpeg(processing.path).inputOptions("-nostdin", "-protocol_whitelist", "file,pipe", "-threads", "1")
+                .videoFilters(`scale=${targetWidth}:${targetHeight}`).outputOptions("-frames:v", "1", "-n", "-threads", "1").format("image2");
+              const cancel = () => command.kill("SIGKILL");
+              signal?.addEventListener("abort", cancel, { once: true });
+              command.on("start", () => { if (signal?.aborted) cancel(); });
+              command.on("end", () => { signal?.removeEventListener("abort", cancel); resolve(); });
+              command.on("error", error => { signal?.removeEventListener("abort", cancel); reject(error); });
+              command.save(output);
+            });
+            const info = await stat(output);
+            return { path: output, size: info.size, modified: info.mtimeMs };
+          }).catch(error => {
+            if (error instanceof Error && error.message === "Review image cannot be reduced below the platform upload limit") {
+              invalid(t`参考素材为空或超过 ${imageByteLimit / 1024 / 1024} MiB`, 413);
+            }
+            throw error;
           });
-          const info = await stat(output);
           const current = await stat(originalPath);
           if (current.size !== reference.size || current.mtimeMs !== reference.modified) throw new Error("参考素材已变化，请重新审查");
-          reference.path = output;
-          reference.size = info.size;
-          reference.modified = info.mtimeMs;
+          totalPreparedBytes += resized.size - reference.size;
+          reference.path = resized.path;
+          reference.size = resized.size;
+          reference.modified = resized.modified;
           reference.mimeType = "image/png";
           reference.name = `${reference.name.replace(/\.[^.]*$/, "")}.png`;
         } finally { await processing.dispose(); }
