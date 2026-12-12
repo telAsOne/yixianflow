@@ -171,6 +171,9 @@ async function protectedRoots(directory: string, records: RecycleRecord[], exclu
       if (entry.isSymbolicLink()) failure("项目存在符号链接，无法确认素材引用，已停止清理", 422);
       if (entry.isDirectory()) { folders.push(path); continue; }
       if (!entry.isFile() || !/\.(json|jsonl|md|txt)$/i.test(entry.name)) continue;
+      // 图片回执只含原图字节或上游 URL；本地素材引用由同目录的任务主记录保护。
+      // 在解析路径和读取文件前排除回执，避免每轮清理从对象存储下载所有历史原图。
+      if (/^\.toonflow\/imageTasks\/[a-f0-9]{64}\/[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\.result\.json$/i.test(path)) continue;
       const file = await resolveWorkspacePath(directory, path);
       const info = await lstat(file.path);
       if (info.size > 100 * 1024 * 1024) failure("项目引用文件过大，无法安全清理", 422);
@@ -270,7 +273,9 @@ export async function getRecycleOverview(directory: string, inventory = true): P
     const roots = [...new Set(managed.flatMap(ownedRoots))];
     const bytes = new Map<string, number>();
     for (const root of roots) bytes.set(root, await treeBytes(directory, root));
-    const protectedSet = await protectedRoots(directory, records, new Set(visible.map(record => record.id)));
+    const protectedSet = inventory || roots.length
+      ? await protectedRoots(directory, records, new Set(visible.map(record => record.id)))
+      : new Set<string>();
     const entries: RecycleEntry[] = visible.map(record => {
       const roots = ownedRoots(record);
       const media = record.snapshot.nodes.flatMap(node => Object.values(node.data?.outputs ?? {})).find((output: any) => output?.value?.url && /^(image|video)\//.test(output.value.mimeType));
@@ -282,7 +287,11 @@ export async function getRecycleOverview(directory: string, inventory = true): P
     }).sort((a, b) => b.deletedAt - a.deletedAt);
     let orphanBytes = 0, orphanCount = 0;
     if (inventory) {
-      const protectedAll = await protectedRoots(directory, records);
+      // 两种统计共用同一次扫描；孤立素材统计还需保护可恢复快照引用的目录。
+      const protectedAll = new Set(protectedSet);
+      for (const record of visible) {
+        for (const root of recycleNodeRoots(record.snapshot.nodes)) protectedAll.add(normalized(root));
+      }
       const managedRoots = new Set(records.flatMap(ownedRoots).map(normalized));
       const assets = await resolveWorkspacePath(directory, "assets", true);
       for (const entry of await readdir(assets.path, { withFileTypes: true }).catch(error => { missing(error); return []; })) {
