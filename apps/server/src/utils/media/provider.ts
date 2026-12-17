@@ -321,7 +321,7 @@ export async function listMediaProviders() {
     }));
 }
 
-export async function saveMediaProvider(fileName: string, models: z.infer<typeof mediaModelsSchema>, revision: string, label?: string, expectedApiKey?: string) {
+export async function saveMediaProvider(fileName: string, models: unknown, revision: string, label?: string, expectedApiKey?: string) {
   if (!mediaProviderFileSchema.safeParse(fileName).success) invalid("供应商文件名无效");
   const checked = mediaModelsSchema.safeParse(models, validationOptions());
   if (!checked.success) invalid(checked.error.issues.map(issue => translateMessage(issue.message)).join("; "));

@@ -32,7 +32,8 @@ export function getManagedMediaModels(config: PlatformConfig | undefined): (Prov
   const { image, video } = config.categories;
   return [
     ...(image.enabled ? image.models.map(model => ({ ...model, type: "image" as const })) : []),
-    ...(video.enabled ? video.models.map(model => ({ ...model, type: "video" as const, taskRecovery: true, referenceInput: "platformAsset" as const })) : []),
+    ...(video.enabled ? video.models.filter(model => !model.id.startsWith("yixian-h3-") || !config.videoWorkflows || config.videoWorkflows[model.id]).map(model => ({ ...model, type: "video" as const, taskRecovery: true, referenceInput: "platformAsset" as const,
+      workflowInputs: config.videoWorkflows?.[model.id]?.inputs, requiresReferenceMedia: config.videoWorkflows?.[model.id]?.requires_reference_media })) : []),
   ].map(model => normalizeMediaModel({ ...model, mode: model.mode as Provider["models"][number]["mode"] }));
 }
 

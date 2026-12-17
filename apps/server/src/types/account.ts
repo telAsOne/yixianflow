@@ -14,6 +14,12 @@ export const defaultUploadLimits = { imageMaxBytes: maxImageUploadBytes, audioMa
   videoMaxBytes: 100 * 1024 * 1024, requestTotalMaxBytes: 300 * 1024 * 1024, maxReferencesPerRequest: 12 };
 export type UploadLimits = z.infer<typeof uploadLimitsSchema>;
 
+const videoInputRuleSchema = z.object({
+  type: z.enum(["prompt", "string", "integer", "number", "enum", "boolean", "image", "video", "audio"]), required: z.boolean(),
+  default: z.json().optional(), min: z.number().optional(), max: z.number().optional(),
+  min_length: z.number().int().nonnegative().optional(), max_length: z.number().int().nonnegative().optional(),
+  options: z.array(z.string()).optional(), option_labels: z.record(z.string(), z.string()).optional(),
+});
 export const modelSchema = z.object({
   id: z.string().min(1).max(200), label: z.string().min(1).max(200),
   protocol: z.enum(["openai-completions", "openai-responses", "anthropic-messages"]).optional(),
@@ -27,6 +33,7 @@ export const modelSchema = z.object({
   supportsSeed: z.boolean().optional(), audio: z.union([z.boolean(), z.enum(["optional", "native"])]).optional(),
   defaultDuration: z.number().positive().optional(), defaultResolution: z.string().optional(),
   durationResolutionMap: z.array(z.object({ duration: z.array(z.number().int().min(1).max(3600)), resolution: z.array(z.string()) })).optional(),
+  workflowInputs: z.record(z.string().min(1).max(96), videoInputRuleSchema).optional(), requiresReferenceMedia: z.boolean().optional(),
 });
 const createCategorySchema = (itemSchema: z.ZodType<z.infer<typeof modelSchema>>) => z.object({ enabled: z.boolean(), defaultModel: z.string().optional(),
   models: z.array(itemSchema).max(2000), requestBodyLimitMiB: z.number().int().positive().optional(),
@@ -49,9 +56,13 @@ const mediaPricingSchema = z.object({ groupRatio: z.number().nonnegative(), quot
     billing_plugin_variants: z.array(expressionPricingSchema.required({ billing_mode: true, billing_expr: true })).nullish().transform(value => value ?? undefined),
   }),
 });
+const videoWorkflowSchema = z.object({
+  requires_reference_media: z.boolean().optional(),
+  inputs: z.record(z.string().min(1).max(96), videoInputRuleSchema),
+});
 export const platformConfigSchema = z.object({ revision: z.string().min(1), min_client_version: z.string(),
   categories: z.object({ text: textAndImageCategorySchema, image: textAndImageCategorySchema, video: videoCategorySchema }),
-  pricing: z.record(z.string(), mediaPricingSchema).optional(), limits: uploadLimitsSchema });
+  pricing: z.record(z.string(), mediaPricingSchema).optional(), videoWorkflows: z.record(z.string(), videoWorkflowSchema).optional(), limits: uploadLimitsSchema });
 export type PlatformConfig = z.infer<typeof platformConfigSchema>;
 export const accountInfoSchema = z.object({ user: userSchema, balance: z.object({ quota: z.number(), display: z.string() }),
   storage: z.object({ used_bytes: z.number().nonnegative(), quota_bytes: z.number().nonnegative() }),

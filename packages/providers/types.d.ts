@@ -36,6 +36,8 @@ interface ProviderModel {
   defaultDuration?: number;
   defaultResolution?: string;
   durationResolutionMap?: { duration: number[]; resolution: string[] }[];
+  workflowInputs?: Record<string, { type: string; required: boolean; default?: unknown; min?: number; max?: number; min_length?: number; max_length?: number; options?: string[]; option_labels?: Record<string, string> }>;
+  requiresReferenceMedia?: boolean;
   /** 此模型必须使用宿主的持久化操作记录。 */
   taskRecovery?: boolean;
   voices?: { title: string; voice: string }[];
