@@ -138,6 +138,7 @@
               v-model:mode="data.mode"
               v-model:generateAudio="data.generateAudio"
               v-model:seed="data.seed"
+              v-model:parameters="managedParameters"
               @update:duration="rememberPreferences"
               @update:resolution="rememberPreferences"
               @update:ratio="rememberPreferences"
@@ -197,6 +198,7 @@
 <script setup lang="ts">
 import { validateReferenceSelection } from "@toonflow/node-shared/mediaLimits";
 import { getVideoAudioConfig } from "@toonflow/node-shared/videoAudio";
+import { resolveVideoParameters } from "@toonflow/providers/media/yixianVideo";
 import { computed, inject, nextTick, onMounted, onScopeDispose, ref, watch, watchEffect } from "vue";
 import { useVueFlow } from "@vue-flow/core";
 import { ElButton, ElCard, ElSelect, ElOption, ElOptionGroup, ElLoading, ElDropdown, ElDropdownMenu, ElDropdownItem, ElInput, ElMessage, ElMessageBox } from "element-plus";
@@ -247,7 +249,7 @@ const createVideoContinuation = inject<(sourceId: string) => Promise<{ nodeId: s
 const creatingGeneration = ref(false);
 const purposeData = computed(() => node.data as { referencePurposes?: Record<string, string> });
 type PromptModel = NonNullable<InstanceType<typeof promptInput>["$props"]["modelValue"]>;
-const data = computed(() => node.data as { continuationBinding?: { source: string; sourceHandle: string; edgeId: string }; prompt: string; promptModel: PromptModel; model: string; duration?: number; resolution: string; ratio: string; mode: string; generateAudio: boolean; seed?: number | null; appliedVideoTaskId?: string; referenceImageUrlsText: string; generationTiming?: GenerationTiming; zealmanSettings: Record<string, unknown>; zealmanQueue: { input: NodeVideoRequest; title: string; promptReview?: PromptReviewSubmission }[]; h3Prompt: H3PromptState; promptReview?: PromptReviewRecord; promptReviewRun?: PromptReviewRun; promptReviewMedia: boolean; promptReviewAudio: boolean; promptReviewModel: string; submittedPromptReview?: PromptReviewSubmission });
+const data = computed(() => node.data as { continuationBinding?: { source: string; sourceHandle: string; edgeId: string }; prompt: string; promptModel: PromptModel; model: string; duration?: number; resolution: string; ratio: string; mode: string; generateAudio: boolean; seed?: number | null; appliedVideoTaskId?: string; referenceImageUrlsText: string; generationTiming?: GenerationTiming; videoParameters: Record<string, Record<string, string | number | boolean>>; zealmanSettings: Record<string, unknown>; zealmanQueue: { input: NodeVideoRequest; title: string; promptReview?: PromptReviewSubmission }[]; h3Prompt: H3PromptState; promptReview?: PromptReviewRecord; promptReviewRun?: PromptReviewRun; promptReviewMedia: boolean; promptReviewAudio: boolean; promptReviewModel: string; submittedPromptReview?: PromptReviewSubmission });
 if (!data.value.continuationBinding) handles.value = handles.value.filter(handle => handle.id !== "continuation");
 const rememberPreferences = useGenerationPreferences("video", () => data.value);
 const reviewModels = ref<{ modelId: string; label: string }[]>([]);
@@ -263,6 +265,11 @@ data.value.generateAudio ??= true;
 data.value.ratio ??= "9:16";
 data.value.referenceImageUrlsText ??= "";
 data.value.zealmanSettings ??= {};
+data.value.videoParameters ??= {};
+const managedParameters = computed({
+  get: () => data.value.videoParameters[data.value.model] ?? {},
+  set: (value: Record<string, string | number | boolean>) => { data.value.videoParameters = { ...data.value.videoParameters, [data.value.model]: value }; },
+});
 data.value.zealmanQueue ??= [];
 data.value.h3Prompt ??= { subjects: [], audioBindings: {}, voices: [], attachments: [], editorMode: "tags" };
 const uploadingReferences = ref(false);
@@ -308,7 +315,7 @@ const isZealmanU06 = computed(() => selectedModel.value?.providerId === "zealman
 const isMotionTransfer = computed(() => selectedModel.value?.providerId === "yixianVideo" && selectedModel.value.modelId === "yixian-h3-motion");
 const isH3Prompt = computed(() => selectedModel.value?.providerId === "yixianVideo" && selectedModel.value.modelId.startsWith("yixian-h3-") && !isMotionTransfer.value);
 const h3VideoReferenceLimit = computed(() => Math.max(0, ...(selectedModel.value?.mode ?? []).filter(Array.isArray).flat().filter(item => item.startsWith("videoReference:")).map(item => Number(item.split(":")[1]))));
-const continuationSupported = computed(() => !isMotionTransfer.value && selectedModel.value?.providerId === "yixianVideo" && (selectedModel.value?.mode ?? []).some(mode => Array.isArray(mode)
+const continuationSupported = computed(() => !isMotionTransfer.value && selectedModel.value?.modelId !== "yixian-h3-u10b" && selectedModel.value?.providerId === "yixianVideo" && (selectedModel.value?.mode ?? []).some(mode => Array.isArray(mode)
   && mode.some(item => /^videoReference:[1-9]/.test(item)) && mode.some(item => /^imageReference:[1-9]/.test(item))));
 const h3ReferenceList = computed(() => h3References([...refList.value, ...referenceUrls(selectedModel.value).map(url => ({ source: `url:${url}`, sourceHandle: "out", dataType: "IMAGE" as const, value: { url, mimeType: "image/jpeg" } }))], data.value.h3Prompt, isZealmanU06.value ? zealmanOptions.value?.voices ?? [] : undefined, referenceMentions.value));
 const continuationReference = computed(() => h3ReferenceList.value.find(item => item.id === data.value.h3Prompt.continuation?.referenceId));
@@ -458,7 +465,7 @@ function getMatchingModes(choice?: NodeMediaModel, urls = referenceUrls(choice))
   const counts = { ...mediaCounts.value, image: mediaCounts.value.image + urls.length };
   return (choice?.mode ?? []).filter((mode) => {
     const { image, video, audio } = counts;
-    if (choice?.modelId === "yixian-h3-motion") return image === 1 && video === 1 && audio === 0 && Array.isArray(mode);
+    if (choice?.modelId === "yixian-h3-motion" && (image < 1 || video !== 1 || audio !== 0)) return false;
     if (Array.isArray(mode)) return image + video + audio > 0 && Object.entries(counts).every(([type, count]) =>
       count <= Number(mode.find((item) => item.startsWith(`${type}Reference:`))?.split(":")[1] ?? 0)
     );
@@ -839,7 +846,7 @@ async function startGeneration() {
   if (isMotionTransfer.value) {
     const imageCount = refList.value.filter(item => item.dataType === "IMAGE").length;
     const videoCount = refList.value.filter(item => item.dataType === "VIDEO").length;
-    if (imageCount !== 1 || videoCount !== 1 || refList.value.some(item => !["IMAGE", "VIDEO"].includes(String(item.dataType))))
+    if (imageCount < 1 || videoCount !== 1 || refList.value.some(item => !["IMAGE", "VIDEO"].includes(String(item.dataType))))
       throw new Error("角色迁移需要一张角色图和一个引导视频");
   }
   if (isH3Prompt.value) {
@@ -882,6 +889,7 @@ async function startGeneration() {
     generateAudio: getVideoAudioConfig(choice, data.value.generateAudio).requestGenerateAudio,
     ...(choice.supportsSeed === true && data.value.seed != null ? { seed: data.value.seed } : {}),
     ...(isZealmanU06.value ? { other: { ...JSON.parse(JSON.stringify(data.value.zealmanSettings)), voiceReferences: [...data.value.h3Prompt.voices] } } : {}),
+    ...(choice.providerId === "yixianVideo" ? { other: resolveVideoParameters(choice, managedParameters.value) } : {}),
     outputDirectory: `assets/${id}`,
     images: frameMode.value ? undefined : images,
     ...(choice.referenceImageInput === "url" && !frameMode.value ? { referenceImageUrls } : {}),
@@ -1106,6 +1114,7 @@ async function getConfig() {
       mode: selectedMode.value,
       generateAudio: audioConfig.value.generateAudio,
       seed: data.value.seed ?? null,
+      ...(selectedModel.value?.workflowInputs ? { parameters: managedParameters.value } : {}),
       continuation: data.value.h3Prompt.continuation ?? null,
       referenceUsage: { ...mediaCounts.value, image: mediaCounts.value.image + referenceUrls(selectedModel.value).length },
       ...(isZealmanU06.value ? { other: { ...data.value.zealmanSettings, voiceReferences: data.value.h3Prompt.voices }, queueLength: data.value.zealmanQueue.length } : {}),
@@ -1215,6 +1224,8 @@ registerGenerationTools({
       loraStrength: z.number().min(0).max(2).optional(), extraLoraStrength: z.number().min(0).max(2).optional(),
       accelerated: z.boolean().optional(), steps: z.number().int().min(1).max(99).optional(), upscale: z.boolean().optional(), forceVramCleanupBeforeVae: z.boolean().optional(),
     }).optional(),
+    parameters: z.record(z.string().min(1).max(96), z.union([z.string().max(20000), z.number(), z.boolean()])).optional()
+      .describe("平台视频模型扩展参数，仅使用 models[].workflowInputs 声明的字段；U10 的 project、prompt_2/3/4、duration_2/3/4、fight、seed_mode、start_segment 和 segment_count 位于此处"),
     referenceImageUrls: z.array(z.string().min(1).max(8192)).max(9).optional(),
     continuation: z.strictObject({ referenceId: z.string().min(1).max(2048) }).nullable().optional(),
     subjects: z.array(z.strictObject({
@@ -1242,6 +1253,9 @@ registerGenerationTools({
     if (data.value.zealmanQueue.length && JSON.stringify([choice.providerId, choice.modelId]) !== data.value.model) throw new Error("请先完成或移除队列，再切换模型");
     const u06 = choice.providerId === "zealmanH3" && choice.modelId === "u06";
     if (args.other && !u06) throw new Error("当前模型不支持 U06 专属参数");
+    if (args.parameters && (choice.providerId !== "yixianVideo" || !choice.workflowInputs)) throw new Error("当前模型未声明平台扩展参数");
+    const modelKey = JSON.stringify([choice.providerId, choice.modelId]);
+    const parameters = args.parameters ? resolveVideoParameters(choice, { ...data.value.videoParameters[modelKey], ...args.parameters }, true) : undefined;
     if (u06 && args.seed != null && args.seed < 0) throw new Error("U06 种子须为非负安全整数");
     const options = u06 ? await loadZealmanOptions() : undefined;
     signal?.throwIfAborted();
@@ -1330,6 +1344,7 @@ registerGenerationTools({
     if (mode !== undefined) data.value.mode = JSON.stringify(mode);
     if (args.generateAudio !== undefined && audio.canToggle) data.value.generateAudio = args.generateAudio;
     if (args.seed !== undefined) data.value.seed = args.seed;
+    if (parameters) data.value.videoParameters = { ...data.value.videoParameters, [modelKey]: parameters };
     if (nextH3Prompt) {
       data.value.h3Prompt = nextH3Prompt;
       if (nextPrompt !== data.value.prompt) setReviewPrompt(nextPrompt);

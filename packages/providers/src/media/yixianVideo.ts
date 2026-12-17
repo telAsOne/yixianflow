@@ -1,3 +1,5 @@
+/// <reference path="../../types.d.ts" />
+
 const rules = [
   { type: "input", field: "apiKey" as const, title: "API Key", value: "", props: { type: "password", showPassword: true, autocomplete: "off" }, validate: [{ required: true, message: "请登录 UnionAIGC 账户" }] },
   { type: "input", field: "apiUrl" as const, title: "API 地址", value: "https://yixian.lol" },
@@ -21,6 +23,28 @@ const imageSizePixels = new Map([["1K", "1024x1024"], ["2K", "2048x2048"], ["4K"
 const imageSizeLabels = new Map([...imageSizePixels.keys()].flatMap(size => commonImageRatios.map(ratio => [resolveImageSize(size, ratio)!, size] as const)));
 
 export function normalizeMediaModel<T extends ProviderModel>(model: T): T {
+  if (model.type === "video" && model.workflowInputs) {
+    const inputs = model.workflowInputs;
+    const duration = inputs.duration;
+    const resolution = inputs.pass2_resolution ?? inputs.resolution;
+    const durations = duration?.type === "integer" && duration.min !== undefined && duration.max !== undefined
+      ? Array.from({ length: Math.max(0, Math.min(3600, duration.max) - Math.max(1, duration.min) + 1) }, (_, index) => Math.max(1, duration.min!) + index)
+      : [...new Set((model.durationResolutionMap ?? []).flatMap(row => row.duration))];
+    const resolutions = resolution?.options ?? [...new Set((model.durationResolutionMap ?? []).flatMap(row => row.resolution))];
+    const references = ["image", "video", "audio"].flatMap(type => {
+      const count = Object.values(inputs).filter(rule => rule.type === type).length;
+      return count ? [`${type}Reference:${count}`] : [];
+    }) as (`${"image" | "video" | "audio"}Reference:${number}`)[];
+    const requiredMedia = model.requiresReferenceMedia || Object.values(inputs).some(rule => ["image", "video", "audio"].includes(rule.type) && rule.required);
+    return { ...model, mode: [...(requiredMedia ? [] : ["text"]), ...(references.length ? [references] : [])],
+      minReferenceImages: Math.max(model.minReferenceImages ?? 0, Object.values(inputs).filter(rule => rule.type === "image" && rule.required).length),
+      durationResolutionMap: [{ duration: durations, resolution: resolutions }],
+      defaultDuration: typeof duration?.default === "number" ? duration.default : model.defaultDuration,
+      defaultResolution: typeof resolution?.default === "string" ? resolution.default : model.defaultResolution,
+      videoRatios: inputs.aspect_ratio?.options ?? model.videoRatios,
+      supportsSeed: inputs.seed !== undefined,
+      audio: model.id === "yixian-h3-motion" ? model.audio : model.id.startsWith("yixian-h3-") ? "native" : model.audio };
+  }
   if (model.type === "video" && model.id === "yixian-h3-motion") {
     const resolutions = [...new Set([...(model.durationResolutionMap ?? []).flatMap(item => item.resolution), model.defaultResolution].filter((value): value is string => !!value))];
     const defaultDuration = model.defaultDuration !== undefined && Number.isSafeInteger(model.defaultDuration) && model.defaultDuration >= 1 && model.defaultDuration <= 60 ? model.defaultDuration : 10;
@@ -40,6 +64,34 @@ export function normalizeMediaModel<T extends ProviderModel>(model: T): T {
     defaultImageSize: model.id === "gpt-image-2.6" && imageSizes?.includes("4K") ? "4K"
       : model.defaultImageSize ? imageSizeLabels.get(model.defaultImageSize) ?? model.defaultImageSize : undefined,
   };
+}
+
+export function resolveVideoParameters(model: Pick<ProviderModel, "workflowInputs">, supplied: Record<string, unknown> = {}, partial = false) {
+  const inputs = model.workflowInputs ?? {};
+  const standard = ["prompt", "duration", "resolution", "pass2_resolution", "aspect_ratio", "seed", "first_frame", "last_frame"];
+  const parameters: Record<string, string | number | boolean> = {};
+  for (const field of Object.keys(supplied)) {
+    if (!inputs[field] || standard.includes(field) || ["image", "video", "audio"].includes(inputs[field]!.type)) throw new Error(`当前模型未开放参数 ${field}`);
+  }
+  for (const [field, rule] of Object.entries(inputs)) {
+    if (standard.includes(field) || ["image", "video", "audio"].includes(rule.type)) continue;
+    const value = supplied[field];
+    if (value === undefined || value === null || value === "") {
+      if (!partial && rule.required && rule.default === undefined) throw new Error(`请填写参数 ${field}`);
+      continue;
+    }
+    if (rule.type === "integer" || rule.type === "number") {
+      if (typeof value !== "number" || !Number.isFinite(value) || rule.type === "integer" && !Number.isSafeInteger(value)
+        || rule.min !== undefined && value < rule.min || rule.max !== undefined && value > rule.max
+        || /^duration(?:_\d+)?$/.test(field) && (value < 1 || value > 3600)) throw new Error(`参数 ${field} 超出允许范围`);
+    } else if (rule.type === "boolean") {
+      if (typeof value !== "boolean") throw new Error(`参数 ${field} 必须为布尔值`);
+    } else if (typeof value !== "string" || rule.required && !value.trim() || rule.options && !rule.options.includes(value)
+      || rule.min_length !== undefined && value.length < rule.min_length || rule.max_length !== undefined && value.length > rule.max_length) throw new Error(`参数 ${field} 的值无效`);
+    if (typeof value !== "string" && typeof value !== "number" && typeof value !== "boolean") throw new Error(`参数 ${field} 的类型无效`);
+    parameters[field] = value;
+  }
+  return parameters;
 }
 
 export function resolveImageSize(size: string | undefined, ratio: string | undefined) {
@@ -110,8 +162,8 @@ async function createSnapshot(context: ProviderContext, base: string, headers: R
   const images = request.images ?? [];
   const videos = request.videos ?? [];
   const audios = request.audios ?? [];
-  if (motionTransfer && (images.length !== 1 || videos.length !== 1 || audios.length > 0 || request.continuation || request.firstFrame || request.lastFrame))
-    throw new Error("角色迁移需要一张角色图和一个引导视频");
+  if (motionTransfer && (images.length < 1 || videos.length !== 1 || audios.length > 0 || request.continuation || request.firstFrame || request.lastFrame))
+    throw new Error("角色迁移需要角色参考图和一个引导视频");
   const imageCount = images.length + (request.continuation ? 1 : 0);
   if (request.continuation && (!Number.isSafeInteger(request.continuation.videoIndex) || request.continuation.videoIndex < 0 || !videos[request.continuation.videoIndex]))
     throw new Error("续接来源必须是已添加的视频参考");
@@ -131,7 +183,10 @@ async function createSnapshot(context: ProviderContext, base: string, headers: R
   if (!modes.some(mode => (request.mode === undefined || JSON.stringify(mode) === JSON.stringify(request.mode)) && matches(mode)))
     throw new Error("参考素材与模型声明的生成模式或数量不匹配");
   if (imageCount < (model.minReferenceImages ?? 0)) throw new Error(`此模型至少需要 ${model.minReferenceImages} 张参考图片`);
-  if (request.other && Object.keys(request.other).length || request.watermark !== undefined) throw new Error("此模型没有声明这些高级参数");
+  if (request.watermark !== undefined) throw new Error("此模型没有声明这些高级参数");
+  const extra = resolveVideoParameters(model, request.other);
+  if (model.requiresReferenceMedia && images.length + videos.length === 0) throw new Error("此模型需要图片或视频参考，音频不能替代");
+  if (request.model === "yixian-h3-u10b" && (videos.length !== 1 || request.continuation)) throw new Error("U10B 需要一个来源视频，请使用普通视频参考");
   const duration = request.duration ?? model.defaultDuration;
   if (motionTransfer && (!Number.isSafeInteger(duration) || duration! < 1 || duration! > 60)) throw new Error("角色迁移时长须为 1～60 秒");
   const resolution = request.resolution ?? model.defaultResolution;
@@ -147,9 +202,9 @@ async function createSnapshot(context: ProviderContext, base: string, headers: R
     if (model.audio === undefined) throw new Error("当前模型未声明声音能力，不能用 generateAudio 判断或切换声音");
     if (model.audio === false && request.generateAudio || model.audio === true && !request.generateAudio) throw new Error("声音设置不符合模型声明");
   }
-  const parameters: Record<string, unknown> = request.prompt.trim() ? { prompt: request.prompt } : {};
+  const parameters: Record<string, unknown> = { ...extra, ...(request.prompt.trim() ? { prompt: request.prompt } : {}) };
   if (duration !== undefined) parameters.duration = duration;
-  if (resolution !== undefined) parameters.resolution = resolution;
+  if (resolution !== undefined) parameters[model.workflowInputs?.pass2_resolution ? "pass2_resolution" : "resolution"] = resolution;
   if (request.ratio !== undefined) parameters.aspect_ratio = request.ratio;
   if (request.seed !== undefined) parameters.seed = request.seed;
   if (model.audio === true) parameters.generate_audio = true;

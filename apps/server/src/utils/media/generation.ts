@@ -3,6 +3,7 @@ import { mkdir, readFile, realpath, stat, unlink } from "@/utils/media/objectFil
 import { join, relative } from "node:path";
 import { createHash } from "node:crypto";
 import { mediaProviders, type Provider, type VideoTaskContext, type ImageTaskContext } from "@toonflow/providers";
+import { resolveVideoParameters } from "@toonflow/providers/media/yixianVideo";
 import type { GeneratedMedia, MediaGenerationRequest, MediaModel, MediaReference } from "@toonflow/tools-scaffold/runtime";
 import { isMotionTransferModel } from "@toonflow/tool-media-generation/runtime";
 import { getSettings } from "@/utils/conf";
@@ -59,6 +60,7 @@ export async function listMediaModels(): Promise<MediaModel[]> {
       isDefault: model.type === "image" && defaultImage ? provider.id === defaultImage.providerId && model.id === defaultImage.id
         : defaults?.[model.type]?.modelId === model.id,
       mode: model.mode, durationResolutionMap: model.durationResolutionMap, audio: model.audio,
+      workflowInputs: model.workflowInputs, requiresReferenceMedia: model.requiresReferenceMedia,
       ...(model.type === "video" ? {
         videoRatios: imageOptions(model.videoRatios, /^[1-9]\d{0,3}:[1-9]\d{0,3}$/),
         referenceImageInput: model.referenceImageInput === "url" ? "url" : undefined,
@@ -220,6 +222,7 @@ async function generateMediaResult(
   const rules = Array.isArray(provider.rules) ? provider.rules : [];
   if (rules.some(rule => rule.field === "apiKey") && (typeof provider.config.apiKey !== "string" || !provider.config.apiKey.trim())) invalid("请先在媒体模型设置中配置供应商 API Key");
   if (!videoTask?.requestSaved) {
+    if (mediaType === "video" && providerInfo.id === "yixianVideo") resolveVideoParameters(model, request.other);
     if (mediaType === "video") validateVideoContinuation(request, model);
     if (mediaType === "video" && typeof model.minReferenceImages === "number" && (request.images?.length ?? 0) + (request.referenceImageUrls?.length ?? 0) + (request.continuation ? 1 : 0) < model.minReferenceImages) invalid(`当前模型至少需要 ${model.minReferenceImages} 张参考图片`);
     if (request.referenceImageUrls?.length && (mediaType !== "video" || model.referenceImageInput !== "url")) invalid("当前模型不支持参考图链接输入");

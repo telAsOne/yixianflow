@@ -110,6 +110,8 @@ export interface MediaModel {
   defaultDuration?: number;
   defaultResolution?: string;
   durationResolutionMap?: { duration: number[]; resolution: string[] }[];
+  workflowInputs?: Record<string, { type: string; required: boolean; default?: unknown; min?: number; max?: number; min_length?: number; max_length?: number; options?: string[]; option_labels?: Record<string, string> }>;
+  requiresReferenceMedia?: boolean;
   taskRecovery?: boolean;
   audio?: boolean | "optional" | "native";
   voices?: { title: string; voice: string }[];
