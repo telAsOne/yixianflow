@@ -17,10 +17,10 @@ const reviewResultSchema = z.object({
   issues: z.array(z.object({
     id: z.string().max(128), category: z.string().max(64), kind: z.enum(["conflict", "risk", "needs_clarification"]),
     severity: z.enum(["error", "warning"]), next_action: z.enum(["revise", "confirm"]),
-    targets: z.array(reviewTargetSchema).min(1).max(8), reason: z.string().max(20000), impact: z.string().max(20000),
+    targets: z.array(reviewTargetSchema).min(1), reason: z.string().max(20000), impact: z.string().max(20000),
     suggestion: z.string().max(20000), edits: z.array(reviewEditSchema).max(16),
-    media_evidence: z.array(z.object({ media_id: z.string(), observation: z.string().max(2000), frame_seconds: z.number().nonnegative().optional(), audio_start_seconds: z.number().nonnegative().optional(), audio_end_seconds: z.number().positive().optional() })).max(8).optional(),
-  })).max(16),
+    media_evidence: z.array(z.object({ media_id: z.string(), observation: z.string().max(2000), frame_seconds: z.number().nonnegative().optional(), audio_start_seconds: z.number().nonnegative().optional(), audio_end_seconds: z.number().positive().optional() })).optional(),
+  })),
 });
 const reviewInputSchema = z.object({
   content: z.string().max(20000), context: z.string().max(20000), editorPrompt: z.string().max(20000),
@@ -137,6 +137,7 @@ export function usePromptReview(options: {
           throw new Error("审查报告的素材读取结论无效，请核对后手动重试");
       }
       if ((result.status === "pass") !== (result.issues.length === 0)) throw new Error("审查报告的结论与问题列表不一致，请手动重试");
+      const sourceChars = { content: Array.from(input.content), context: Array.from(input.context) };
       for (const issue of result.issues) {
         for (const evidence of issue.media_evidence ?? []) {
           const media = result.media_coverage?.find(item => item.id === evidence.media_id);
@@ -144,8 +145,7 @@ export function usePromptReview(options: {
             throw new Error("审查报告的素材证据无效，请核对后手动重试");
         }
         for (const target of issue.targets) {
-          const source = input[target.field];
-          if (target.shot_id !== null || Array.from(source).slice(target.start_char, target.end_char).join("") !== target.quote)
+          if (target.shot_id !== null || sourceChars[target.field].slice(target.start_char, target.end_char).join("") !== target.quote)
             throw new Error("审查报告的原文定位无效，请手动重试");
         }
       }
