@@ -16,7 +16,7 @@ type YixianResponse = {
   message?: string;
   data?: { asset?: { id?: string; media_type?: string }; id?: string; task_id?: string; status?: string; error?: unknown };
 };
-type YixianSnapshot = { base: string; body: { model: string; parameters: Record<string, unknown> }; continuation?: { request_id: string; source: { asset_id: string } | { task_id: string } } };
+type YixianSnapshot = { base: string; body: { model: string; parameters: Record<string, unknown> } | { model: string; prompt: string; seconds: number; resolution?: string; ratio?: string; images: string[]; videos: string[]; audios: string[] }; continuation?: { request_id: string; source: { asset_id: string } | { task_id: string } } };
 
 export const commonImageRatios = ["1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9"];
 const imageSizePixels = new Map([["1K", "1024x1024"], ["2K", "2048x2048"], ["4K", "3840x2160"]]);
@@ -155,9 +155,19 @@ function modelFor(context: ProviderContext, id: string, type: ModelType) {
   return normalizeMediaModel(model);
 }
 
+function catalogReferenceUrl(input: MediaInput) {
+  if (input.type !== "url" || !input.assetId || input.url.length > 4096) throw new Error("请先将参考素材上传到平台");
+  const url = new URL(input.url);
+  if (url.protocol !== "https:" || url.username || url.password || url.hash) throw new Error("平台素材链接无效");
+  return input.url;
+}
+
 async function createSnapshot(context: ProviderContext, base: string, headers: Record<string, string>, request: VideoRequest): Promise<YixianSnapshot> {
   const model = modelFor(context, request.model, "video");
   const motionTransfer = request.model === "yixian-h3-motion";
+  const u10a = request.model === "yixian-h3-u10a";
+  if (request.segmentReferences && !u10a) throw new Error("当前模型不接受分段素材");
+  if (u10a && (request.videos?.length || request.continuation || request.firstFrame || request.lastFrame)) throw new Error("U10A 仅支持图片和音频参考");
   if (!motionTransfer && !request.prompt.trim()) throw new Error("请输入生成提示词");
   const images = request.images ?? [];
   const videos = request.videos ?? [];
@@ -202,7 +212,58 @@ async function createSnapshot(context: ProviderContext, base: string, headers: R
     if (model.audio === undefined) throw new Error("当前模型未声明声音能力，不能用 generateAudio 判断或切换声音");
     if (model.audio === false && request.generateAudio || model.audio === true && !request.generateAudio) throw new Error("声音设置不符合模型声明");
   }
+  if (request.model.startsWith("media-gen-")) {
+    const catalog = model.catalog;
+    if (!catalog || typeof duration !== "number" || !Number.isSafeInteger(duration) || duration <= 0 || duration > 3600)
+      throw new Error("当前视频规格不可用，请刷新模型");
+    if (request.continuation || request.firstFrame || request.lastFrame || catalog.referenceVideo !== !!videos.length)
+      throw new Error("视频参考与当前规格不匹配");
+    return { base, body: {
+      model: request.model, prompt: request.prompt, seconds: duration, resolution: catalog.resolution || undefined,
+      ratio: catalog.limits.ratios?.length ? request.ratio : undefined,
+      images: images.map(catalogReferenceUrl), videos: videos.map(catalogReferenceUrl), audios: audios.map(catalogReferenceUrl),
+    } };
+  }
   const parameters: Record<string, unknown> = { ...extra, ...(request.prompt.trim() ? { prompt: request.prompt } : {}) };
+  if (u10a) {
+    if (!model.workflowInputs || !duration || request.prompt.length > 20000) throw new Error("请刷新 U10A 模型配置并检查第一段提示词和时长");
+    const start = Number(extra.start_segment ?? model.workflowInputs.start_segment?.default ?? 1);
+    const count = Number(extra.segment_count ?? model.workflowInputs.segment_count?.default ?? -1);
+    const last = count === -1 ? 4 : start + count - 1;
+    if (!Number.isInteger(start) || !Number.isInteger(last) || start < 1 || last > 4 || last < start) throw new Error("U10A 生成范围必须在第 1 至第 4 段内");
+    if (extra.seed_mode === "fixed" && request.seed === undefined) throw new Error("固定种子模式需要填写种子");
+    if (typeof extra.project === "string" && !/^[\p{Script=Han}A-Za-z0-9_]+$/u.test(extra.project)) throw new Error("项目名只能包含汉字、字母、数字和下划线");
+    for (const [kind, inputs] of [["image", images], ["audio", audios]] as const) {
+      const assigned = new Set<number>();
+      for (let segment = 0; segment < 4; segment++) {
+        // 旧任务按原始扁平顺序恢复。新节点按段内编号交错排列，同一素材只上传一次。
+        const indices = request.segmentReferences?.[segment]?.[kind === "image" ? "images" : "audios"]
+          ?? inputs.map((_, index) => index).filter(index => index % 4 === segment);
+        if (indices.length > (kind === "image" ? 9 : 3) || new Set(indices).size !== indices.length) throw new Error(`第 ${segment + 1} 段参考素材数量或顺序无效`);
+        for (const [slot, index] of indices.entries()) {
+          const field = `ref_${kind}_${slot * 4 + segment}`;
+          const input = inputs[index];
+          if (!Number.isSafeInteger(index) || !input || input.type !== "url" || !input.assetId || model.workflowInputs[field]?.type !== kind)
+            throw new Error(`第 ${segment + 1} 段素材不可用，请重新选择`);
+          parameters[field] = { asset_id: input.assetId };
+          assigned.add(index);
+        }
+      }
+      if (assigned.size !== inputs.length) throw new Error("U10A 存在未分配的参考素材");
+    }
+    for (let segment = 0; segment < 4; segment++) {
+      const text = segment === 0 ? request.prompt : extra[`prompt_${segment + 1}`];
+      const seconds = segment === 0 ? duration : extra[`duration_${segment + 1}`] ?? model.workflowInputs[`duration_${segment + 1}`]?.default;
+      if (typeof text !== "string" || !text.trim() || text.length > 20000 || typeof seconds !== "number" || !Number.isInteger(seconds) || seconds < 3 || seconds > 15)
+        throw new Error(`第 ${segment + 1} 段需要有效提示词和 3～15 秒时长`);
+      if (segment < start - 1 || segment >= last) continue;
+      if (parameters[`ref_audio_${segment}`] && !parameters[`ref_image_${segment}`]) throw new Error(`第 ${segment + 1} 段使用音频时须同时选择图片`);
+      for (const match of text.matchAll(/<(Picture|Audio|Video)\s+(\d+)>/gi)) {
+        const kind = match[1]!.toLowerCase() === "picture" ? "image" : match[1]!.toLowerCase();
+        if (!parameters[`ref_${kind}_${(Number(match[2]) - 1) * 4 + segment}`]) throw new Error(`第 ${segment + 1} 段的 ${match[0]} 没有对应素材`);
+      }
+    }
+  }
   if (duration !== undefined) parameters.duration = duration;
   if (resolution !== undefined) parameters[model.workflowInputs?.pass2_resolution ? "pass2_resolution" : "resolution"] = resolution;
   if (request.ratio !== undefined) parameters.aspect_ratio = request.ratio;
@@ -210,9 +271,9 @@ async function createSnapshot(context: ProviderContext, base: string, headers: R
   if (model.audio === true) parameters.generate_audio = true;
   else if (model.audio === "optional" && request.generateAudio !== undefined) parameters.generate_audio = request.generateAudio;
   for (const [field, input] of [
-    ...images.map((input, index) => [`ref_image_${index}`, input] as const),
+    ...(u10a ? [] : images.map((input, index) => [`ref_image_${index}`, input] as const)),
     ...videos.map((input, index) => [`ref_video_${index}`, input] as const),
-    ...audios.map((input, index) => [`ref_audio_${index}`, input] as const),
+    ...(u10a ? [] : audios.map((input, index) => [`ref_audio_${index}`, input] as const)),
     ["first_frame", request.firstFrame], ["last_frame", request.lastFrame],
   ] as [string, MediaInput | undefined][]) {
     if (!input) continue;
@@ -271,7 +332,15 @@ async function generateImage(this: ProviderContext, request: ImageRequest): Prom
   const fields = { model: request.model, prompt: request.prompt, n, ...(outputSize ? { size: outputSize } : {}), ...(ratio ? { aspect_ratio: ratio } : {}) };
   const headers: Record<string, string> = { Authorization: `Bearer ${this.config.apiKey}` };
   let body: RequestInit["body"];
-  if (images.length) {
+  const catalogImage = request.model.startsWith("media-gen-");
+  if (catalogImage) {
+    const catalog = model.catalog;
+    if (!catalog || n !== 1 || images.length > catalog.limits.max_images) throw new Error("当前图片规格或参考数量不可用");
+    headers["Content-Type"] = "application/json";
+    body = JSON.stringify({ model: request.model, prompt: request.prompt, n, response_format: "b64_json",
+      resolution: catalog.resolution || undefined, ratio: catalog.limits.ratios?.length ? ratio : undefined,
+      images: images.map(catalogReferenceUrl) });
+  } else if (images.length) {
     const form = new FormData();
     for (const [key, value] of Object.entries(fields)) form.append(key, String(value));
     for (const input of images) {
@@ -280,7 +349,7 @@ async function generateImage(this: ProviderContext, request: ImageRequest): Prom
     }
     body = form;
   } else { headers["Content-Type"] = "application/json"; body = JSON.stringify(fields); }
-  const response = await this.tool.fetch(`${this.config.apiUrl}/v1/images/${images.length ? "edits" : "generations"}`, {
+  const response = await this.tool.fetch(`${this.config.apiUrl}/v1/images/${images.length && !catalogImage ? "edits" : "generations"}`, {
     method: "POST", headers, body, signal: AbortSignal.timeout(10 * 60_000), timeout: false, redirect: "error",
   });
   const bytes = await readBytes(response, 150 * 1024 * 1024);

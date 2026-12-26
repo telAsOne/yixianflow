@@ -34,7 +34,8 @@ export function getManagedMediaModels(config: PlatformConfig | undefined): (Prov
     ...(image.enabled ? image.models.map(model => ({ ...model, type: "image" as const })) : []),
     ...(video.enabled ? video.models.filter(model => !model.id.startsWith("yixian-h3-") || !config.videoWorkflows || config.videoWorkflows[model.id]).map(model => ({ ...model, type: "video" as const, taskRecovery: true, referenceInput: "platformAsset" as const,
       workflowInputs: config.videoWorkflows?.[model.id]?.inputs, requiresReferenceMedia: config.videoWorkflows?.[model.id]?.requires_reference_media })) : []),
-  ].map(model => normalizeMediaModel({ ...model, mode: model.mode as Provider["models"][number]["mode"] }));
+  ].filter(model => !model.id.startsWith("media-gen-") || !!config.pricing?.[model.id]?.catalog)
+    .map(model => normalizeMediaModel({ ...model, catalog: config.pricing?.[model.id]?.catalog, mode: model.mode as Provider["models"][number]["mode"] }));
 }
 
 async function refreshWebConfig(force: boolean) {

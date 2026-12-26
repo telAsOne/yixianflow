@@ -5,7 +5,7 @@
         <span class="ratioShape" :style="ratioStyle(ratio)" aria-hidden="true" />
         <span class="settingValue"><small>比例</small>{{ ratio || '未选择' }}</span>
         <span v-if="resolutions.length" class="settingValue"><small>画质</small>{{ resolutionRule?.option_labels?.[resolution] || resolution || '未选择' }}</span>
-        <span v-if="duration" class="settingValue"><small>时长</small>{{ duration }} 秒</span>
+        <span v-if="showDuration && duration" class="settingValue"><small>时长</small>{{ duration }} 秒</span>
         <icon-chevron-up :size="14" aria-hidden="true" />
       </el-button>
     </template>
@@ -15,7 +15,7 @@
         <el-option v-for="item in modes" :key="item.value" :value="item.value" :label="item.label" />
       </el-select>
       <div v-if="durations.length || resolutions.length" class="outputOptions">
-        <div v-if="durations.length" class="outputField">
+        <div v-if="showDuration && durations.length" class="outputField">
           <div class="sectionLabel">时长</div>
           <el-select v-model="duration" :disabled="disabled" :teleported="false" aria-label="视频时长">
             <el-option v-for="item in durations" :key="item" :value="item" :label="`${item}秒`" />
@@ -67,7 +67,7 @@ import { IconChevronUp } from "@tabler/icons-vue";
 import type { NodeMediaModel } from "@toonflow/nodes-scaffold/runtime";
 import { getVideoAudioConfig } from "@toonflow/node-shared/videoAudio";
 
-const props = defineProps<{ model?: NodeMediaModel; disabled?: boolean; ratios: string[] }>();
+const props = defineProps<{ model?: NodeMediaModel; disabled?: boolean; ratios: string[]; showDuration?: boolean }>();
 const duration = defineModel<number | undefined>("duration", { required: true });
 const resolution = defineModel<string>("resolution", { required: true });
 const ratio = defineModel<string>("ratio", { required: true });
@@ -75,6 +75,7 @@ const mode = defineModel<string>("mode", { required: true });
 const generateAudio = defineModel<boolean>("generateAudio", { required: true });
 const seed = defineModel<number | null | undefined>("seed", { required: true });
 const parameters = defineModel<Record<string, string | number | boolean>>("parameters", { default: () => ({}) });
+const showDuration = computed(() => props.showDuration !== false);
 const audioConfig = computed(() => getVideoAudioConfig(props.model, generateAudio.value));
 const modeLabels: Record<string, string> = {
   text: "文生视频", singleImage: "单图参考", startEndRequired: "首尾帧必填", endFrameOptional: "尾帧可选", startFrameOptional: "首帧可选",
@@ -88,7 +89,8 @@ const durations = computed(() => [...new Set(mappings.value.flatMap(item => item
 const resolutions = computed(() => resolutionsFor(duration.value));
 const resolutionRule = computed(() => props.model?.workflowInputs?.pass2_resolution ?? props.model?.workflowInputs?.resolution);
 const extraInputs = computed(() => Object.entries(props.model?.workflowInputs ?? {}).filter(([field, rule]) =>
-  !["prompt", "duration", "resolution", "pass2_resolution", "aspect_ratio", "seed", "first_frame", "last_frame"].includes(field)
+  (showDuration.value || !/^(prompt|duration)_[234]$/.test(field))
+  && !["prompt", "duration", "resolution", "pass2_resolution", "aspect_ratio", "seed", "first_frame", "last_frame"].includes(field)
   && !["image", "video", "audio"].includes(rule.type)));
 const parameterLabels: Record<string, string> = { project: "项目名称", fight: "打斗增强", seed_mode: "种子模式", start_segment: "起始段", segment_count: "生成段数",
   prompt_2: "第二段提示词", prompt_3: "第三段提示词", prompt_4: "第四段提示词", duration_2: "第二段时长", duration_3: "第三段时长", duration_4: "第四段时长", tracking_prompt: "检测对象" };

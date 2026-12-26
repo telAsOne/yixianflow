@@ -74,6 +74,12 @@ export interface CanvasContext extends CanvasInfo {
 export interface MediaModel {
   isDefault?: boolean;
   pricing?: {
+    catalog?: {
+      billingUnit: "per_second" | "per_request" | "per_image";
+      resolution: string;
+      referenceVideo: boolean;
+      limits: { max_images: number; max_videos: number; max_audios: number; max_total?: number; prompt_max?: number; ratios?: string[]; audio_requires_visual?: boolean };
+    };
     groupRatio: number;
     quotaPerUnit: number;
     price: {
@@ -141,6 +147,7 @@ export interface MediaGenerationRequest {
   resolution?: string;
   duration?: number;
   seed?: number;
+  segmentReferences?: { images: number[]; audios: number[] }[];
   other?: Record<string, unknown>;
   generateAudio?: boolean;
   voice?: string;
