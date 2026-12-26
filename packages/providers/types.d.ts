@@ -12,6 +12,12 @@ type VideoMode =
   | (`${"video" | "image" | "audio"}Reference:${number}`)[];
 
 interface ProviderModel {
+  catalog?: {
+    billingUnit: "per_second" | "per_request" | "per_image";
+    resolution: string;
+    referenceVideo: boolean;
+    limits: { max_images: number; max_videos: number; max_audios: number; max_total?: number; prompt_max?: number; ratios?: string[]; audio_requires_visual?: boolean };
+  };
   id: string;
   label: string;
   type: ModelType;
@@ -212,6 +218,7 @@ interface ImageRequest extends MediaRequest {
 }
 
 interface VideoRequest extends MediaRequest {
+  segmentReferences?: { images: number[]; audios: number[] }[];
   prompt: string;
   /** 由平台服务端准备续接素材，索引指向 videos 中的来源。 */
   continuation?: { videoIndex: number; sourceTaskId?: string };

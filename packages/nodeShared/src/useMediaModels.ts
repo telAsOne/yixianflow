@@ -12,6 +12,10 @@ function modelPriceLabel(model?: NodeMediaModel) {
     const value = amount * groupRatio;
     return `US$${value > 0 && value < 0.00000001 ? value.toExponential(2) : new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 8 }).format(value)}`;
   };
+  if (pricing.catalog) {
+    const unit = { per_second: "秒", per_request: "次", per_image: "张" }[pricing.catalog.billingUnit];
+    return price.model_price > 0 ? `${money(price.model_price)}/${unit}` : "价格暂不可用";
+  }
   const variants = price.billing_plugin_variants?.length ? price.billing_plugin_variants : [price];
   if (variants.some(item => item.billing_usage_schema && Object.keys(item.billing_usage_schema).length)) {
     const labels = variants.map(item => {
@@ -74,6 +78,8 @@ export function useMediaModels(type: "image" | "video" | "audio", data: Readonly
       models.value = items.filter(item => item.type === type);
       // ACT: 平台统一管理模型，旧偏好或已下架型号回到本类默认值；运行中的任务保留原请求。
       if (!models.value.some(model => JSON.stringify([model.providerId, model.modelId]) === data.value.model)) {
+        // 已保存的目录任务保留原型号，避免下架后一次点击改用另一款付费模型。
+        if (typeof data.value.model === "string" && data.value.model.startsWith('["yixianVideo","media-gen-')) return;
         const first = (type === "image" ? models.value.find(model => model.modelId === "gpt-image-2.6") : undefined)
           ?? models.value.find(model => model.isDefault) ?? models.value[0];
         const previous = data.value.model;

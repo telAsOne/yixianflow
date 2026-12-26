@@ -53,12 +53,28 @@ export const videoGenerationSchema = z.strictObject({
   resolution: z.string().trim().min(1).max(64).optional(),
   duration: z.number().finite().positive().max(3600).optional(),
   seed: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
-  other: z.record(z.string().max(96), z.json()).refine(value => new TextEncoder().encode(JSON.stringify(value)).length <= 16384, "供应商参数不能超过 16 KiB").optional(),
+  segmentReferences: z.array(z.strictObject({
+    images: z.array(z.number().int().min(0).max(35)).max(9),
+    audios: z.array(z.number().int().min(0).max(11)).max(3),
+  })).length(4).optional(),
+  other: z.record(z.string().max(96), z.json()).optional(),
   generateAudio: z.boolean().optional().describe("模型 audio=optional 时设置声音开关；native 为模型原生声音，无独立开关，声音设计写在提示词中；未声明能力时省略"),
   mode: z.union([
     z.enum(["singleImage", "startEndRequired", "endFrameOptional", "startFrameOptional", "text"]),
     z.array(referenceMode).min(1).max(3),
   ]).optional(),
+}).superRefine((request, ctx) => {
+  const fourParts = request.providerId === "yixianVideo" && request.modelId === "yixian-h3-u10a";
+  if (request.segmentReferences && !fourParts) ctx.addIssue({ code: "custom", path: ["segmentReferences"], message: "只有 U10A 支持分段素材" });
+  const options = { ...request.other };
+  if (fourParts) {
+    for (const key of ["prompt_2", "prompt_3", "prompt_4"]) {
+      const text = options[key];
+      if (typeof text === "string" && text.length <= 20000) delete options[key];
+    }
+  }
+  if (new TextEncoder().encode(JSON.stringify(options)).length > 16384)
+    ctx.addIssue({ code: "custom", path: ["other"], message: "供应商参数不能超过 16 KiB" });
 }).refine(request => isMotionTransferModel(request.providerId, request.modelId) || !!request.prompt.trim(), {
   message: "请输入生成提示词",
   path: ["prompt"],

@@ -60,13 +60,21 @@
           :disabled="uploadingReferences || zealmanEnqueuing"
           @preview="setReferencePreview"
           @remove="removeReference" />
-        <div v-if="isMotionTransfer" class="motionTransferTools">
+        <div v-if="isMotionTransfer || isU10A || selectedModel?.pricing?.catalog && selectedModel.mode?.some(Array.isArray)" class="motionTransferTools">
           <el-button size="small" :disabled="uploadingReferences || generating || pendingTask || taskChecking" @click.stop="uploadReferences()">上传素材</el-button>
+        </div>
+        <div v-if="selectedModel?.pricing?.catalog" class="referenceHint">
+          {{ selectedModel.pricing.catalog.referenceVideo ? "需要参考视频。" : "" }}
+          最多 {{ selectedModel.pricing.catalog.limits.max_images }} 张图片、{{ selectedModel.pricing.catalog.limits.max_videos }} 个视频、{{ selectedModel.pricing.catalog.limits.max_audios }} 段音频。
+          <template v-if="selectedModel.pricing.catalog.limits.max_total">合计不超过 {{ selectedModel.pricing.catalog.limits.max_total }} 份。</template>
         </div>
         <div v-if="frameMode" class="referenceHint">
           {{ selectedMode === "startFrameOptional" ? "仅一张图片时作为尾帧；两张图片按顺序作为首帧、尾帧" : "图片引用按顺序作为首帧、尾帧" }}<template v-if="selectedModel?.referenceImageInput === 'url'">，图片节点在前、下方链接在后</template>
         </div>
-        <h3PromptEditor v-if="isH3Prompt" v-model="data.h3Prompt" v-model:prompt="data.prompt" v-model:promptModel="data.promptModel" v-model:duration="data.duration"
+        <u10aPromptEditor v-if="isU10A" v-model:prompts="data.u10aSegments.prompts" v-model:durations="data.u10aSegments.durations"
+          v-model:imageReferences="data.u10aSegments.imageReferences" v-model:audioReferences="data.u10aSegments.audioReferences"
+          :model="selectedModel" :imageOptions="u10aImageOptions" :audioOptions="u10aAudioOptions" :disabled="deleting || uploadingReferences || taskChecking || generating || pendingTask" />
+        <h3PromptEditor v-else-if="isH3Prompt" v-model="data.h3Prompt" v-model:prompt="data.prompt" v-model:promptModel="data.promptModel" v-model:duration="data.duration"
           :references="h3ReferenceList" :voices="isZealmanU06 ? zealmanOptions?.voices : undefined" :remoteLibrary="isZealmanU06" :continuationSupported="false"
           :disabled="deleting || uploadingReferences || taskChecking || zealmanEnqueuing || (!isZealmanU06 && generating)"
           @upload="uploadReferences()" @replaceReference="uploadReferences" @clearReferences="clearReferences" @openLibrary="libraryVisible = true"
@@ -93,13 +101,14 @@
           <el-input v-model="data.referenceImageUrlsText" type="textarea" :autosize="{ minRows: 2, maxRows: 5 }" :disabled="generating || deleting || pendingTask || taskChecking || uploadingReferences" placeholder="https://example.com/reference.png" aria-label="参考图片 HTTPS 直链" />
         </template>
         <div v-if="selectedModel?.referenceAudioInput === 'url'" class="referenceHint">连接音频节点作为参考音频，按上方音频引用顺序使用；本地音频会通过「设置 → 素材存储」中的阿里云 OSS 自动上传。</div>
+        <p v-if="isU10A && preparation.issues.length" class="referenceHint" role="alert">{{ preparation.issues[0] }}</p>
         <div class="promptReviewTools" role="status" aria-live="polite">
           <el-button text size="small" @click="openPromptReview()">编辑稿 · {{ reviewLabel }}</el-button>
           <el-button v-if="reviewing" size="small" @click="cancelPromptReview">停止等待审查</el-button>
           <el-button v-else size="small" :disabled="deleting || !generationPrompt.trim()" @click="openPromptReview()">审查</el-button>
           <el-button v-if="reviewStatus !== 'pass'" size="small" type="primary" plain :icon="IconSparkles" :loading="reviewing" :disabled="!reviewEditable || !generationPrompt.trim()"
             title="先确认审查范围和模型，再开始最多 3 轮审查、自动局部修改与复审；遇到待确认项即停止，每轮按用量计费" @click="openPromptReview(true)">AI 一键审查</el-button>
-          <span>按用量计费 · 可直接生成</span>
+          <span>{{ isU10A ? "四段合并审查 · 按用量计费" : "按用量计费 · 可直接生成" }}</span>
         </div>
         <p v-if="data.model && !selectedModel && !modelsLoading" role="alert">模型不可用，请选择其他模型</p>
         <div class="promptFooter">
@@ -146,12 +155,13 @@
               @update:generateAudio="rememberPreferences"
               :ratios="ratioOptions"
               :model="selectedModel"
+              :showDuration="!isU10A"
               :disabled="generating || deleting || pendingTask || taskChecking || !selectedModel" />
             <el-button
               v-if="!isZealmanU06"
               class="sendButton"
               :icon="generating ? IconPlayerStop : IconArrowUp"
-              :disabled="deleting || uploading || uploadingReferences || taskChecking || (!generating && submissionUnconfirmed) || (!generating && !pendingTask && ((!generationPrompt && !isMotionTransfer) || !selectedModel))"
+              :disabled="deleting || uploading || uploadingReferences || taskChecking || (!generating && submissionUnconfirmed) || (!generating && !pendingTask && ((!generationPrompt && !isMotionTransfer) || isU10A && !u10aReady || !selectedModel))"
               :title="generating ? '停止本地等待' : submissionUnconfirmed ? '提交状态待核查，可在新节点继续' : pendingTask ? '恢复原视频任务' : '生成视频'"
               :aria-label="generating ? '停止本地等待' : submissionUnconfirmed ? '提交状态待核查' : pendingTask ? '恢复原视频任务' : '生成视频'"
               @click="generating ? stopGeneration() : startGeneration().catch((error) => showNodeError(error, '视频生成失败'))">{{ generating ? '停止等待' : submissionUnconfirmed ? '待核查' : pendingTask ? '恢复任务' : '生成' }}</el-button>
@@ -223,6 +233,7 @@ import mediaHistory from "@toonflow/node-shared/mediaHistory";
 import generationSettings from "./components/generationSettings.vue";
 import zealmanSettings from "./components/zealmanSettings.vue";
 import h3PromptEditor from "./components/h3PromptEditor.vue";
+import u10aPromptEditor from "./components/u10aPromptEditor.vue";
 import h3MediaLibrary from "./components/h3MediaLibrary.vue";
 import promptReviewPanel from "./components/promptReviewPanel.vue";
 import { usePromptReview, samePromptReviewInput, applyPromptReviewEdits, type PromptReviewInput, type PromptReviewRecord, type PromptReviewRun, type PromptReviewEdit, type PromptReviewSubmission } from "./promptReview";
@@ -249,7 +260,7 @@ const createVideoContinuation = inject<(sourceId: string) => Promise<{ nodeId: s
 const creatingGeneration = ref(false);
 const purposeData = computed(() => node.data as { referencePurposes?: Record<string, string> });
 type PromptModel = NonNullable<InstanceType<typeof promptInput>["$props"]["modelValue"]>;
-const data = computed(() => node.data as { continuationBinding?: { source: string; sourceHandle: string; edgeId: string }; prompt: string; promptModel: PromptModel; model: string; duration?: number; resolution: string; ratio: string; mode: string; generateAudio: boolean; seed?: number | null; appliedVideoTaskId?: string; referenceImageUrlsText: string; generationTiming?: GenerationTiming; videoParameters: Record<string, Record<string, string | number | boolean>>; zealmanSettings: Record<string, unknown>; zealmanQueue: { input: NodeVideoRequest; title: string; promptReview?: PromptReviewSubmission }[]; h3Prompt: H3PromptState; promptReview?: PromptReviewRecord; promptReviewRun?: PromptReviewRun; promptReviewMedia: boolean; promptReviewAudio: boolean; promptReviewModel: string; submittedPromptReview?: PromptReviewSubmission });
+const data = computed(() => node.data as { continuationBinding?: { source: string; sourceHandle: string; edgeId: string }; prompt: string; promptModel: PromptModel; model: string; duration?: number; resolution: string; ratio: string; mode: string; generateAudio: boolean; seed?: number | null; appliedVideoTaskId?: string; referenceImageUrlsText: string; generationTiming?: GenerationTiming; videoParameters: Record<string, Record<string, string | number | boolean>>; zealmanSettings: Record<string, unknown>; zealmanQueue: { input: NodeVideoRequest; title: string; promptReview?: PromptReviewSubmission }[]; h3Prompt: H3PromptState; u10aSegments: { prompts: string[]; durations: number[]; imageReferences: string[][]; audioReferences: string[][] }; promptReview?: PromptReviewRecord; promptReviewRun?: PromptReviewRun; promptReviewMedia: boolean; promptReviewAudio: boolean; promptReviewModel: string; submittedPromptReview?: PromptReviewSubmission });
 if (!data.value.continuationBinding) handles.value = handles.value.filter(handle => handle.id !== "continuation");
 const rememberPreferences = useGenerationPreferences("video", () => data.value);
 const reviewModels = ref<{ modelId: string; label: string }[]>([]);
@@ -272,6 +283,25 @@ const managedParameters = computed({
 });
 data.value.zealmanQueue ??= [];
 data.value.h3Prompt ??= { subjects: [], audioBindings: {}, voices: [], attachments: [], editorMode: "tags" };
+const u10aKey = JSON.stringify(["yixianVideo", "yixian-h3-u10a"]);
+const legacyU10a = data.value.videoParameters[u10aKey] ?? {};
+const savedU10aSegments = data.value.u10aSegments;
+const savedU10aPrompts = Array.isArray(savedU10aSegments?.prompts) ? savedU10aSegments.prompts : [];
+const savedU10aDurations = Array.isArray(savedU10aSegments?.durations) ? savedU10aSegments.durations : [];
+const savedU10aImageReferences = Array.isArray(savedU10aSegments?.imageReferences) ? savedU10aSegments.imageReferences : [];
+const savedU10aAudioReferences = Array.isArray(savedU10aSegments?.audioReferences) ? savedU10aSegments.audioReferences : [];
+data.value.u10aSegments = {
+  prompts: Array.from({ length: 4 }, (_, index) => {
+    const text = savedU10aPrompts[index] ?? (index ? legacyU10a[`prompt_${index + 1}`] : data.value.model === u10aKey ? data.value.prompt : "");
+    return typeof text === "string" ? text : "";
+  }),
+  durations: Array.from({ length: 4 }, (_, index) => {
+    const duration = savedU10aDurations[index] ?? (index ? legacyU10a[`duration_${index + 1}`] : data.value.model === u10aKey ? data.value.duration : undefined);
+    return typeof duration === "number" && Number.isSafeInteger(duration) ? duration : 15;
+  }),
+  imageReferences: Array.from({ length: 4 }, (_, index) => Array.isArray(savedU10aImageReferences[index]) ? savedU10aImageReferences[index]!.filter((id): id is string => typeof id === "string") : []),
+  audioReferences: Array.from({ length: 4 }, (_, index) => Array.isArray(savedU10aAudioReferences[index]) ? savedU10aAudioReferences[index]!.filter((id): id is string => typeof id === "string") : []),
+};
 const uploadingReferences = ref(false);
 const libraryVisible = ref(false);
 const zealmanOptions = ref<ZealmanOptions>();
@@ -312,12 +342,15 @@ const defaultRatios = ["16:9", "9:16", "1:1", "4:3", "3:4"];
 const selectedModel = computed(() => models.value.find((item) => JSON.stringify([item.providerId, item.modelId]) === data.value.model));
 const audioConfig = computed(() => getVideoAudioConfig(selectedModel.value, data.value.generateAudio));
 const isZealmanU06 = computed(() => selectedModel.value?.providerId === "zealmanH3" && selectedModel.value.modelId === "u06");
+const isU10A = computed(() => selectedModel.value?.providerId === "yixianVideo" && selectedModel.value.modelId === "yixian-h3-u10a");
 const isMotionTransfer = computed(() => selectedModel.value?.providerId === "yixianVideo" && selectedModel.value.modelId === "yixian-h3-motion");
-const isH3Prompt = computed(() => selectedModel.value?.providerId === "yixianVideo" && selectedModel.value.modelId.startsWith("yixian-h3-") && !isMotionTransfer.value);
+const isH3Prompt = computed(() => selectedModel.value?.providerId === "yixianVideo" && selectedModel.value.modelId.startsWith("yixian-h3-") && !isMotionTransfer.value && !isU10A.value);
 const h3VideoReferenceLimit = computed(() => Math.max(0, ...(selectedModel.value?.mode ?? []).filter(Array.isArray).flat().filter(item => item.startsWith("videoReference:")).map(item => Number(item.split(":")[1]))));
-const continuationSupported = computed(() => !isMotionTransfer.value && selectedModel.value?.modelId !== "yixian-h3-u10b" && selectedModel.value?.providerId === "yixianVideo" && (selectedModel.value?.mode ?? []).some(mode => Array.isArray(mode)
+const continuationSupported = computed(() => !isMotionTransfer.value && !isU10A.value && !selectedModel.value?.modelId.startsWith("media-gen-") && selectedModel.value?.modelId !== "yixian-h3-u10b" && selectedModel.value?.providerId === "yixianVideo" && (selectedModel.value?.mode ?? []).some(mode => Array.isArray(mode)
   && mode.some(item => /^videoReference:[1-9]/.test(item)) && mode.some(item => /^imageReference:[1-9]/.test(item))));
 const h3ReferenceList = computed(() => h3References([...refList.value, ...referenceUrls(selectedModel.value).map(url => ({ source: `url:${url}`, sourceHandle: "out", dataType: "IMAGE" as const, value: { url, mimeType: "image/jpeg" } }))], data.value.h3Prompt, isZealmanU06.value ? zealmanOptions.value?.voices ?? [] : undefined, referenceMentions.value));
+const u10aImageOptions = computed(() => h3ReferenceList.value.filter(item => item.category === "picture" && item.input).map(item => ({ id: item.id, label: item.name })));
+const u10aAudioOptions = computed(() => h3ReferenceList.value.filter(item => item.category === "audio" && item.input).map(item => ({ id: item.id, label: item.name })));
 const continuationReference = computed(() => h3ReferenceList.value.find(item => item.id === data.value.h3Prompt.continuation?.referenceId));
 watch(() => isH3Prompt.value ? h3ReferenceList.value.map(item => ({ ...item })) : undefined, (references, previous) => {
   if (!references) return;
@@ -333,11 +366,20 @@ const ratioOptions = computed(() => selectedModel.value?.videoRatios?.length ? s
 const selectedMode = computed(() => selectedModel.value?.mode?.find((item) => JSON.stringify(item) === data.value.mode) as NodeVideoRequest["mode"]);
 const frameMode = computed(() => ["startEndRequired", "endFrameOptional", "startFrameOptional"].includes(String(selectedMode.value)));
 const mediaCounts = computed(() => ({
-  image: refList.value.filter((item) => item.dataType === "IMAGE").length + (data.value.continuationBinding ? 1 : 0),
-  video: refList.value.filter((item) => item.dataType === "VIDEO").length,
-  audio: refList.value.filter((item) => item.dataType === "AUDIO").length + (isZealmanU06.value ? data.value.h3Prompt.voices.length : 0),
+  image: isU10A.value ? data.value.u10aSegments.imageReferences.reduce((total, items) => total + items.length, 0)
+    : refList.value.filter((item) => item.dataType === "IMAGE").length + (data.value.continuationBinding ? 1 : 0),
+  video: isU10A.value ? 0 : refList.value.filter((item) => item.dataType === "VIDEO").length,
+  audio: isU10A.value ? data.value.u10aSegments.audioReferences.reduce((total, items) => total + items.length, 0)
+    : refList.value.filter((item) => item.dataType === "AUDIO").length + (isZealmanU06.value ? data.value.h3Prompt.voices.length : 0),
 }));
 const matchingModes = computed(() => getMatchingModes(selectedModel.value));
+const u10aReady = computed(() => {
+  const choice = selectedModel.value;
+  return !!choice && data.value.u10aSegments.prompts.length === 4
+    && data.value.u10aSegments.prompts.every(prompt => prompt.trim())
+    && data.value.u10aSegments.durations.length === 4
+    && data.value.u10aSegments.durations.every(duration => getDurations(choice).includes(duration));
+});
 
 nodeEvent.on("input:continuation", values => {
   const previous = continuationInputs.value;
@@ -347,6 +389,20 @@ nodeEvent.on("input:continuation", values => {
   else if (previous.some(item => referenceKey(item) === data.value.h3Prompt.continuation?.referenceId)) data.value.h3Prompt.continuation = undefined;
 });
 node.isValidTargetPos = connection => {
+  if (connection.targetHandle === "in" && isU10A.value) {
+    if (getEdges.value.some(edge => edge.target === id && edge.targetHandle === "in" &&
+      edge.source === connection.source && edge.sourceHandle === connection.sourceHandle)) return true;
+    const source = findNode(connection.source);
+    const output = source?.data.outputs?.[connection.sourceHandle ?? ""];
+    const handle = source?.data.handles?.find((item: NodeHandle) => item.id === connection.sourceHandle && item.type === "source");
+    const types = output?.dataType ?? handle?.dataType;
+    const mediaTypes = Array.isArray(types) ? types : [types];
+    const kind = mediaTypes.length === 1 && mediaTypes[0] === "IMAGE" ? "image"
+      : mediaTypes.length === 1 && mediaTypes[0] === "AUDIO" ? "audio" : undefined;
+    if (!kind) return false;
+    const count = refList.value.filter(item => item.dataType === (kind === "image" ? "IMAGE" : "AUDIO")).length;
+    return count < (kind === "image" ? 36 : 12);
+  }
   if (connection.targetHandle === "in" && isMotionTransfer.value) {
     const duplicate = getEdges.value.some(edge => edge.target === id && edge.targetHandle === "in"
       && edge.source === connection.source && edge.sourceHandle === connection.sourceHandle);
@@ -364,8 +420,6 @@ node.isValidTargetPos = connection => {
   if (connection.targetHandle !== "continuation") return true;
   const binding = data.value.continuationBinding;
   return !!binding && binding.source === connection.source && binding.sourceHandle === connection.sourceHandle;
-
-
 };
 
 function setContinuation(referenceId?: string) {
@@ -506,9 +560,35 @@ watch([selectedModel, () => data.value.duration], ([choice]) => {
   if (!ratioOptions.value.includes(data.value.ratio)) data.value.ratio = ratioOptions.value.includes("9:16") ? "9:16" : ratioOptions.value[0]!;
   if (typeof choice.audio === "boolean") data.value.generateAudio = choice.audio;
 }, { flush: "sync" });
+watch(isU10A, value => {
+  if (!value || !selectedModel.value) return;
+  const durations = getDurations(selectedModel.value);
+  const defaultDuration = durations.includes(selectedModel.value.defaultDuration ?? -1) ? selectedModel.value.defaultDuration! : durations[0] ?? 15;
+  data.value.u10aSegments.durations = data.value.u10aSegments.durations.map(duration => durations.includes(duration) ? duration : defaultDuration);
+  data.value.duration = data.value.u10aSegments.durations[0];
+  if (!data.value.u10aSegments.prompts[0] && data.value.prompt && !savedU10aSegments) data.value.u10aSegments.prompts[0] = data.value.prompt;
+  if (data.value.u10aSegments.prompts[0] !== data.value.prompt) setReviewPrompt(data.value.u10aSegments.prompts[0] ?? "");
+}, { immediate: true });
+watch(() => data.value.u10aSegments.durations[0], value => {
+  if (isU10A.value && value !== undefined) data.value.duration = value;
+});
+watch(() => data.value.u10aSegments.prompts[0], value => {
+  if (!isU10A.value || value === data.value.prompt) return;
+  data.value.prompt = value ?? "";
+  data.value.promptModel = data.value.prompt.split("\n").map(text => [{ type: "Write", text }]);
+});
+function segmentHeading(index: number) {
+  return `第 ${index + 1} 段（${data.value.u10aSegments.durations[index]} 秒）\n`;
+}
 const generationPrompt = computed(() => {
+  if (isU10A.value) {
+    const segments = data.value.u10aSegments;
+    if (!segments.prompts.every(text => text.trim())) return "";
+    return segments.prompts.map((text, index) => segmentHeading(index) + text).join("\n\n");
+  }
+  const basePrompt = selectedModel.value?.taskRecovery ? data.value.prompt : data.value.prompt.trim();
   const prompt = [
-    selectedModel.value?.taskRecovery ? data.value.prompt : data.value.prompt.trim(),
+    basePrompt,
     ...refList.value.flatMap((item, index) => (item.dataType === "STRING" && item.value?.trim() ? [`参考 ${index + 1}：\n${item.value.trim()}`] : [])),
   ]
     .filter(Boolean)
@@ -523,15 +603,27 @@ watch(reviewPanelVisible, visible => {
 });
 const reviewInput = computed<PromptReviewInput>(() => {
   const continuation = data.value.continuationBinding ? continuationReference.value : undefined;
+  const segments = data.value.u10aSegments;
+  const u10aAssigned = new Set(isU10A.value ? [...segments.imageReferences.flat(), ...segments.audioReferences.flat()] : []);
+  const reviewReferences = isU10A.value ? h3ReferenceList.value.filter(item => u10aAssigned.has(item.id)) : h3ReferenceList.value;
+  if (isU10A.value && data.value.promptReviewMedia) {
+    if (reviewReferences.length !== u10aAssigned.size) throw new Error("分段素材已断开，请重新选择或仅审查文字");
+    if (reviewReferences.length > 16) throw new Error("一次审查最多读取 16 份不同素材，请减少分配或仅审查文字。生成仍可使用全部素材。");
+  }
   if (data.value.promptReviewMedia && data.value.continuationBinding && continuation?.category !== "video")
     throw new Error("续接来源已断开，请重新连接后审查，或取消结合参考素材审查；仍可直接生成");
   const frameId = `<Picture ${h3ReferenceList.value.filter(item => item.category === "picture").length + 1}>`;
   return {
     content: generationPrompt.value,
-    editorPrompt: data.value.prompt,
+    editorPrompt: isU10A.value ? generationPrompt.value : data.value.prompt,
     context: [data.value.promptReviewMedia ? "审查范围：当前视频节点编辑稿与实际读取的参考素材。严格按素材用途核对，未读取的素材不视为已审查。" : "审查范围：当前视频节点的编辑稿，仅核对文字及文字描述的素材约束。",
       `生成模型：${selectedModel.value?.label ?? '未选择'}；画幅：${data.value.ratio}；声音能力：${isMotionTransfer.value ? "保留引导视频原声" : audioConfig.value.description}；生成模式：${JSON.stringify(selectedMode.value ?? '默认')}。`,
       `素材数量：图片 ${mediaCounts.value.image + referenceUrls(selectedModel.value).length}，视频 ${mediaCounts.value.video}，音频 ${mediaCounts.value.audio}。`,
+      ...(isU10A.value ? ["四段的素材标签逐段从 1 重新编号。以下为各段局部标签与实际素材的对应关系。",
+        ...segments.prompts.map((_, i) => {
+          const labels = (ids: string[], type: string) => ids.map((id, j) => `<${type} ${j + 1}> 对应 ${reviewReferences.find(item => item.id === id)?.value ?? "已断开"}`);
+          return `第 ${i + 1} 段 ${[...labels(segments.imageReferences[i]!, "Picture"), ...labels(segments.audioReferences[i]!, "Audio")].join("，") || "无素材"}`;
+        })] : []),
       ...(isH3Prompt.value ? [`引用名称与标签：${JSON.stringify(h3ReferenceList.value.map(item => ({ name: item.name, tag: item.value, category: item.category })))}`] : []),
       ...(data.value.continuationBinding ? [
         `续接审查：只审查从 ${continuation?.value ?? "原视频"} 真实末态开始的本次新增片段。生成时长只指新增片段，不包含原片；原片为已完成的前文，不修改原片，不重演其末段。`,
@@ -540,10 +632,10 @@ const reviewInput = computed<PromptReviewInput>(() => {
       ] : []),
       ...(!data.value.promptReviewAudio ? ["未听取原音，不判断音色、口音、情绪或具体声源，不将原片声音视为已核验。"] : []),
       "CameraPreset 运镜标签由后端展开，本次未提供其隐藏指令，不推断隐藏内容；后端可能继续优化提示词。"].join("\n"),
-    ...(data.value.duration ? { durationSeconds: data.value.duration } : {}),
+    ...(data.value.duration ? { durationSeconds: isU10A.value ? data.value.u10aSegments.durations.reduce((total, value) => total + value, 0) : data.value.duration } : {}),
     directory: files.getWorkspaceDirectory(), model: data.value.promptReviewModel, audioInput: data.value.promptReviewAudio,
     ...(data.value.promptReviewMedia && continuation ? { continuation: { mediaId: continuation.value, frameId } } : {}),
-    media: data.value.promptReviewMedia ? h3ReferenceList.value.flatMap(item => {
+    media: data.value.promptReviewMedia ? reviewReferences.flatMap(item => {
       if (!["picture", "video", "audio"].includes(item.category)) return [];
       const value = item.input?.value as { url?: string; mimeType?: string } | undefined;
       const path = value?.url ?? item.voice?.url;
@@ -559,7 +651,7 @@ const reviewInput = computed<PromptReviewInput>(() => {
       return [{ id: item.value, type: (item.category === "picture" ? "image" : item.category) as "image" | "video" | "audio", path,
         mimeType: value?.mimeType ?? "audio/wav", purpose }];
     }) : [],
-    dependencies: JSON.stringify({ model: data.value.model, mode: data.value.mode, resolution: data.value.resolution,
+    dependencies: JSON.stringify({ segments: isU10A.value ? segments : undefined, model: data.value.model, mode: data.value.mode, resolution: data.value.resolution,
       referenceImageUrlsText: data.value.referenceImageUrlsText, references: refList.value.map(item => ({ source: item.source, sourceHandle: item.sourceHandle, dataType: item.dataType, value: item.value })),
       voices: data.value.h3Prompt.voices, referencePurposes: purposeData.value.referencePurposes, continuationBinding: data.value.continuationBinding, continuation: data.value.h3Prompt.continuation }),
   };
@@ -568,7 +660,7 @@ const { record: reviewRecord, run: reviewRun, current: reviewCurrent, reviewing,
   review: reviewPrompt, reviewAutomatically: reviewPromptAutomatically, cancel: cancelPromptReview, submission: promptReviewSubmission } = usePromptReview({
     input: () => reviewInput.value, record: () => data.value.promptReview, save: record => { data.value.promptReview = record; },
     run: () => data.value.promptReviewRun, saveRun: run => { data.value.promptReviewRun = run; },
-    editable: () => reviewEditable.value, apply: setReviewPrompt,
+    editable: () => reviewEditable.value, apply: applyReviewedPrompt,
   });
 const reviewEditable = computed(() => !deleting.value && !uploadingReferences.value && !zealmanEnqueuing.value && (isZealmanU06.value || !generating.value && !pendingTask.value));
 watch([reviewStatus, reviewCurrent, reviewError], () => { void nodeEvent.emit("state"); });
@@ -578,8 +670,33 @@ function openPromptReview(oneClick = false) {
   reviewPanelVisible.value = true;
 }
 
+// 先校验所有分段边界，再一次写入。不能把合并审查稿覆盖到第一段。
+function applyReviewedPrompt(prompt: string) {
+  if (!isU10A.value) return setReviewPrompt(prompt);
+  const parts: string[] = [];
+  let remaining = prompt;
+  for (let index = 0; index < 4; index++) {
+    const heading = segmentHeading(index);
+    if (!remaining.startsWith(heading)) throw new Error("审查修改涉及段落边界，请分段手动确认");
+    remaining = remaining.slice(heading.length);
+    if (index === 3) {
+      parts.push(remaining);
+      break;
+    }
+    const marker = "\n\n" + segmentHeading(index + 1);
+    const end = remaining.indexOf(marker);
+    if (end < 0 || end !== remaining.lastIndexOf(marker)) throw new Error("审查修改无法唯一定位到原段，请分段手动确认");
+    parts.push(remaining.slice(0, end));
+    remaining = remaining.slice(end + 2);
+  }
+  if (parts.some(part => !part.trim() || part.length > 20000)) throw new Error("修改后存在空段或超长提示词，请手动确认");
+  data.value.u10aSegments.prompts = parts;
+  setReviewPrompt(parts[0]!);
+}
+
 function setReviewPrompt(prompt: string) {
   data.value.prompt = prompt;
+  if (isU10A.value) data.value.u10aSegments.prompts[0] = prompt;
   data.value.promptModel = prompt.split("\n").map(text => [{ type: "Write", text }]);
 }
 
@@ -592,7 +709,8 @@ function getPromptReviewState(includeDetails = false) {
 }
 
 function referenceSnapshot() {
-  return JSON.stringify({ references: refList.value.map(item => ({ id: referenceKey(item), type: item.dataType, value: item.value })),
+  return JSON.stringify({ segments: isU10A.value ? data.value.u10aSegments : undefined,
+    references: refList.value.map(item => ({ id: referenceKey(item), type: item.dataType, value: item.value })),
     urls: data.value.referenceImageUrlsText, voices: data.value.h3Prompt.voices, continuation: data.value.continuationBinding,
     subjects: data.value.h3Prompt.subjects, audioBindings: data.value.h3Prompt.audioBindings, purposes: purposeData.value.referencePurposes,
     model: data.value.model, duration: data.value.duration, resolution: data.value.resolution, ratio: data.value.ratio, mode: data.value.mode });
@@ -604,8 +722,21 @@ async function referenceRevision(snapshot = referenceSnapshot()) {
 const missingReferences = computed(() => refList.value.filter(item => item.value === undefined || item.value === null || item.value === "" || typeof item.value === "object" && !(item.value as { url?: string }).url).map(item => referenceKey(item)));
 const preparation = computed(() => {
   const issues = isH3Prompt.value ? h3PromptIssues(data.value.prompt, h3ReferenceList.value, data.value.duration ?? 0) : [];
+  if (isU10A.value) {
+    const segments = data.value.u10aSegments;
+    for (const [i, images] of segments.imageReferences.entries()) {
+      if (images.some(id => !u10aImageOptions.value.some(item => item.id === id)) ||
+        segments.audioReferences[i]!.some(id => !u10aAudioOptions.value.some(item => item.id === id))) issues.push(`第 ${i + 1} 段有素材已断开，请重新选择`);
+      if (segments.audioReferences[i]!.length && !images.length) issues.push(`第 ${i + 1} 段音频需要同段图片`);
+      for (const match of (segments.prompts[i] ?? "").matchAll(/<(Picture|Audio|Video)\s+(\d+)>/gi)) {
+        const kind = match[1]!.toLowerCase();
+        const available = kind === "picture" ? images.length : kind === "audio" ? segments.audioReferences[i]!.length : 0;
+        if (Number(match[2]) < 1 || Number(match[2]) > available) issues.push(`第 ${i + 1} 段的 ${match[0]} 没有对应素材`);
+      }
+    }
+  }
   const status = generating.value ? "generating" : pendingTask.value ? "pending" : reviewing.value ? "reviewing"
-    : !data.value.prompt.trim() ? "empty" : !selectedModel.value ? "modelUnavailable"
+    : (isU10A.value ? !u10aReady.value : !data.value.prompt.trim()) ? "empty" : !selectedModel.value ? "modelUnavailable"
       : missingReferences.value.length || data.value.continuationBinding && !continuationReference.value ? "missingReferences"
         : issues.length ? "invalidReferences" : reviewStatus.value === "pass" ? "ready"
           : ["needs_revision", "needs_clarification", "incomplete", "failed"].includes(reviewStatus.value) ? "needsAttention" : "draft";
@@ -617,19 +748,19 @@ const preparation = computed(() => {
 
 async function getReferences() {
   const snapshot = referenceSnapshot();
-  const prompt = data.value.prompt;
+  const prompt = isU10A.value ? JSON.stringify(data.value.u10aSegments.prompts) : data.value.prompt;
   const revision = await referenceRevision(snapshot);
   const promptRevision = await referenceRevision(prompt);
-  if (snapshot !== referenceSnapshot() || prompt !== data.value.prompt) throw new Error("引用或提示词在读取期间变化，请重新读取");
+  if (snapshot !== referenceSnapshot() || prompt !== (isU10A.value ? JSON.stringify(data.value.u10aSegments.prompts) : data.value.prompt)) throw new Error("引用或提示词在读取期间变化，请重新读取");
   const purposes = purposeData.value.referencePurposes;
-  const source: H3Reference[] = isH3Prompt.value || isZealmanU06.value ? h3ReferenceList.value : refList.value.map((input, index) => ({ id: referenceKey(input), value: `{{ref ${index + 1}}}`, name: `参考 ${index + 1}`, category: String(input.dataType).toLowerCase(), input }));
+  const source: H3Reference[] = isH3Prompt.value || isU10A.value || isZealmanU06.value ? h3ReferenceList.value : refList.value.map((input, index) => ({ id: referenceKey(input), value: `{{ref ${index + 1}}}`, name: `参考 ${index + 1}`, category: String(input.dataType).toLowerCase(), input }));
   const references = source.map(item => ({ id: item.id, tag: item.value, label: item.input ? findNode(item.input.source)?.data.label ?? item.name : item.name,
     sourceNodeId: item.input?.source, sourceHandle: item.input?.sourceHandle, type: item.category,
     path: (item.input?.value as { url?: string } | undefined)?.url ?? item.voice?.url,
     ready: item.input ? !missingReferences.value.includes(item.id) : !!item.voice?.url,
     purpose: purposes?.[item.id], subjects: data.value.h3Prompt.subjects.filter(subject => subject.references.includes(item.id)).map(subject => ({ id: subject.id, name: subject.name, purpose: subject.referenceNotes?.[item.id] })) }));
-  return { revision, promptRevision, notation: isH3Prompt.value || isZealmanU06.value ? "h3" : "generic", references, missingReferences: missingReferences.value, continuation: data.value.continuationBinding ?? null,
-    instruction: "使用稳定id绑定用途与主体，tag为当前实际编号；无需用户说明接线顺序。缺少输出的输入尚无有效H3编号。" };
+  return { revision, promptRevision, notation: isU10A.value ? "perSegment" : isH3Prompt.value || isZealmanU06.value ? "h3" : "generic", references, missingReferences: missingReferences.value, continuation: data.value.continuationBinding ?? null,
+    instruction: isU10A.value ? "用 getConfig.segments 为四段独立分配素材。每段从 Picture 1 和 Audio 1 重新编号。" : "使用稳定id绑定用途与主体，tag为当前实际编号；无需用户说明接线顺序。缺少输出的输入尚无有效H3编号。" };
 }
 nodeTools.register({ name: "getReferences", description: "读取真实素材ID、当前编号、来源节点、文件路径、用途、主体绑定、未就绪输入、引用revision和promptRevision；不返回模型清单，不修改连线。写入时传expectedReferenceRevision和expectedPromptRevision，防止期间连线、素材或正文变化。", parameters: z.strictObject({}), execute: getReferences });
 nodeTools.register({ name: "getPreparation", description: "读取本段真实准备状态、缺失参考、当前审查和生成输出；节点名称中的待编写/已生成不作为依据。不启动生成或审查。", parameters: z.strictObject({}), async execute() { const refs = await getReferences(); return { ...preparation.value, referenceRevision: refs.revision, review: getPromptReviewState(), output: outputs.value.video, config: { model: data.value.model, duration: data.value.duration, ratio: data.value.ratio } }; } });
@@ -648,7 +779,7 @@ async function applyReviewEdits(edits: PromptReviewEdit[]) {
     const prompt = applyPromptReviewEdits(input, edits);
     await ElMessageBox.confirm("将采用详情中展示的这组局部修改。请确认符合创作意图，采用后审查状态会变为待重审。", "确认修改提示词", { confirmButtonText: "采用修改", cancelButtonText: "保留原文", type: "warning" });
     if (!reviewCurrent.value || !reviewEditable.value || reviewing.value || !samePromptReviewInput(input, reviewInput.value)) throw new Error("确认期间编辑稿已变化，请重新核对修改建议");
-    setReviewPrompt(prompt);
+    applyReviewedPrompt(prompt);
   } catch (failure) {
     if (failure !== "cancel" && failure !== "close") ElMessage.warning(failure instanceof Error ? failure.message : "未能采用修改，请手动修改提示词");
   }
@@ -708,7 +839,9 @@ function clearReferences() {
 }
 async function validateReferenceFiles(uploads: { type: string; size: number }[], replacement?: H3Reference, continuation = false) {
   const limits = Object.fromEntries(["image", "video", "audio"].map(type => [type, Math.max(0, ...(selectedModel.value?.mode ?? []).filter(Array.isArray).flat().filter(item => item.startsWith(type + "Reference:")).map(item => Number(item.split(":")[1])))])) as Record<"image" | "video" | "audio", number>;
-  const counts = { ...mediaCounts.value, image: mediaCounts.value.image + referenceUrls(selectedModel.value).length };
+  const counts = isU10A.value ? {
+    image: u10aImageOptions.value.length, audio: u10aAudioOptions.value.length, video: 0,
+  } : { ...mediaCounts.value, image: mediaCounts.value.image + referenceUrls(selectedModel.value).length };
   if (continuation && !data.value.h3Prompt.continuation) counts.image++;
   if (counts.image > limits.image) throw new Error("参考图片数量超过当前模型上限，请减少图片");
   if (replacement) counts[replacement.category === "picture" ? "image" : replacement.category as "video" | "audio"]--;
@@ -842,7 +975,23 @@ async function startGeneration() {
   if (uploading.value) throw new Error("视频正在替换，请等待完成");
   if (deleting.value) throw new Error("节点正在删除");
   if (!choice) throw new Error("请先选择视频模型");
-  if (!generationPrompt.value && !isMotionTransfer.value) throw new Error("请输入生成提示词");
+  if (choice.pricing?.catalog?.referenceVideo && !mediaCounts.value.video) throw new Error("当前规格需要参考视频，请连接视频或更换规格");
+  if (!generationPrompt.value && !isMotionTransfer.value && !isU10A.value) throw new Error("请输入生成提示词");
+  if (isU10A.value) {
+    const durations = getDurations(choice);
+    const start = Number(managedParameters.value.start_segment ?? choice.workflowInputs?.start_segment?.default ?? 1);
+    const count = Number(managedParameters.value.segment_count ?? choice.workflowInputs?.segment_count?.default ?? -1);
+    if (start < 1 || start > 4 || count !== -1 && (count < 1 || start + count > 5)) throw new Error("请检查起始段和生成段数，不能超出第四段");
+    if (data.value.u10aSegments.prompts.length !== 4 || data.value.u10aSegments.prompts.some(prompt => !prompt.trim()))
+      throw new Error("U10A 需要填写四段提示词");
+    if (data.value.u10aSegments.durations.length !== 4 || data.value.u10aSegments.durations.some(duration => !durations.includes(duration)))
+      throw new Error(`U10A 每段时长必须在 ${durations.join("、")} 秒中选择`);
+    if (refList.value.some(item => item.dataType !== "IMAGE" && item.dataType !== "AUDIO")) throw new Error("U10A 仅接受图片和音频连线，请移除其他输入");
+    if (preparation.value.issues.length) throw new Error(preparation.value.issues.join("、"));
+    if (refList.value.length && !mediaCounts.value.image && !mediaCounts.value.audio)
+      throw new Error("已连接的素材尚未分配，请在对应段选择素材，或断开连线后使用纯文字生成");
+    data.value.prompt = data.value.u10aSegments.prompts[0]!;
+  }
   if (isMotionTransfer.value) {
     const imageCount = refList.value.filter(item => item.dataType === "IMAGE").length;
     const videoCount = refList.value.filter(item => item.dataType === "VIDEO").length;
@@ -863,8 +1012,48 @@ async function startGeneration() {
     if (/\{\{ref\s+\d+\}\}/.test(generationPrompt.value)) throw new Error("U06 提示词中存在无效引用，请重新选择图片或音频引用");
   }
   if (choice.supportsSeed === true && data.value.seed != null && (!Number.isSafeInteger(data.value.seed) || data.value.seed < 0)) throw new Error("seed 必须为 JavaScript 安全范围内的非负整数");
-  if (refList.value.some(item => item.value === undefined)) throw new Error("引用节点暂无内容，请先补充引用内容");
-  const images = refList.value.flatMap((item) => item.dataType === "IMAGE" && item.value ? [{ path: item.value.url, mimeType: item.value.mimeType }] : []);
+  if (!isU10A.value && refList.value.some(item => item.value === undefined)) throw new Error("引用节点暂无内容，请先补充引用内容");
+  let images = refList.value.flatMap((item) => item.dataType === "IMAGE" && item.value ? [{ path: item.value.url, mimeType: item.value.mimeType }] : []);
+  let audios = refList.value.flatMap((item) => item.dataType === "AUDIO" && item.value ? [{ path: item.value.url, mimeType: item.value.mimeType }] : []);
+  const segmentReferences: NonNullable<NodeVideoRequest["segmentReferences"]> = [];
+  if (isU10A.value) {
+    const inputsById = new Map(h3ReferenceList.value.flatMap(item => item.input ? [[item.id, item.input] as const] : []));
+    const uniqueImages = new Map<string, number>();
+    const uniqueAudios = new Map<string, number>();
+    images = [];
+    audios = [];
+    for (let segment = 0; segment < 4; segment++) {
+      const imageIds = data.value.u10aSegments.imageReferences[segment] ?? [];
+      const audioIds = data.value.u10aSegments.audioReferences[segment] ?? [];
+      if (imageIds.length > 9 || audioIds.length > 3 || new Set(imageIds).size !== imageIds.length || new Set(audioIds).size !== audioIds.length)
+        throw new Error(`U10A 第 ${segment + 1} 段参考素材数量无效`);
+      if (audioIds.length && !imageIds.length) throw new Error(`第 ${segment + 1} 段使用音频时须同时选择图片`);
+      const slots = { images: [] as number[], audios: [] as number[] };
+      segmentReferences.push(slots);
+      for (const referenceId of imageIds) {
+        const item = inputsById.get(referenceId);
+        if (!item || item.dataType !== "IMAGE" || !item.value) throw new Error(`U10A 第 ${segment + 1} 段图片引用已断开`);
+        let mediaIndex = uniqueImages.get(referenceId);
+        if (mediaIndex === undefined) {
+          mediaIndex = images.length;
+          uniqueImages.set(referenceId, mediaIndex);
+          images.push({ path: item.value.url, mimeType: item.value.mimeType });
+        }
+        slots.images.push(mediaIndex);
+      }
+      for (const referenceId of audioIds) {
+        const item = inputsById.get(referenceId);
+        if (!item || item.dataType !== "AUDIO" || !item.value) throw new Error(`U10A 第 ${segment + 1} 段音频引用已断开`);
+        let mediaIndex = uniqueAudios.get(referenceId);
+        if (mediaIndex === undefined) {
+          mediaIndex = audios.length;
+          uniqueAudios.set(referenceId, mediaIndex);
+          audios.push({ path: item.value.url, mimeType: item.value.mimeType });
+        }
+        slots.audios.push(mediaIndex);
+      }
+    }
+  }
   const referenceImageUrls = referenceUrls(choice);
   validateReferenceUrls(referenceImageUrls);
   const imageCount = images.length + referenceImageUrls.length;
@@ -881,15 +1070,20 @@ async function startGeneration() {
     providerId: choice.providerId,
     ...(choice.taskRecovery || continuation ? { operationId: crypto.randomUUID() } : {}),
     modelId: choice.modelId,
-    prompt: generationPrompt.value,
+    prompt: isU10A.value ? data.value.u10aSegments.prompts[0]! : generationPrompt.value,
     mode: selectedMode.value,
-    duration: data.value.duration,
+    duration: isU10A.value ? data.value.u10aSegments.durations[0] : data.value.duration,
     resolution: data.value.resolution || undefined,
     ratio: data.value.ratio,
     generateAudio: getVideoAudioConfig(choice, data.value.generateAudio).requestGenerateAudio,
     ...(choice.supportsSeed === true && data.value.seed != null ? { seed: data.value.seed } : {}),
     ...(isZealmanU06.value ? { other: { ...JSON.parse(JSON.stringify(data.value.zealmanSettings)), voiceReferences: [...data.value.h3Prompt.voices] } } : {}),
-    ...(choice.providerId === "yixianVideo" ? { other: resolveVideoParameters(choice, managedParameters.value) } : {}),
+    ...(choice.providerId === "yixianVideo" ? { other: resolveVideoParameters(choice, isU10A.value ? {
+      ...managedParameters.value,
+      prompt_2: data.value.u10aSegments.prompts[1], prompt_3: data.value.u10aSegments.prompts[2], prompt_4: data.value.u10aSegments.prompts[3],
+      duration_2: data.value.u10aSegments.durations[1], duration_3: data.value.u10aSegments.durations[2], duration_4: data.value.u10aSegments.durations[3],
+    } : managedParameters.value) } : {}),
+    ...(isU10A.value ? { segmentReferences } : {}),
     outputDirectory: `assets/${id}`,
     images: frameMode.value ? undefined : images,
     ...(choice.referenceImageInput === "url" && !frameMode.value ? { referenceImageUrls } : {}),
@@ -897,7 +1091,7 @@ async function startGeneration() {
     lastFrame: frameMode.value ? frames[selectedMode.value === "startFrameOptional" && frames.length === 1 ? 0 : 1] : undefined,
     videos: refList.value.flatMap((item) => item.dataType === "VIDEO" && item.value ? [{ path: item.value.url, mimeType: item.value.mimeType }] : []),
     ...(continuation ? { continuation: { videoIndex: continuationIndex } } : {}),
-    audios: refList.value.flatMap((item) => item.dataType === "AUDIO" && item.value ? [{ path: item.value.url, mimeType: item.value.mimeType }] : []),
+    audios,
   };
   const reviewAtSubmission = promptReviewSubmission();
   if (isZealmanU06.value) {
@@ -1114,10 +1308,16 @@ async function getConfig() {
       mode: selectedMode.value,
       generateAudio: audioConfig.value.generateAudio,
       seed: data.value.seed ?? null,
-      ...(selectedModel.value?.workflowInputs ? { parameters: managedParameters.value } : {}),
+      ...(selectedModel.value?.workflowInputs ? { parameters: isU10A.value
+        ? Object.fromEntries(Object.entries(managedParameters.value).filter(([name]) => !/^(prompt|duration)_[234]$/.test(name)))
+        : managedParameters.value } : {}),
       continuation: data.value.h3Prompt.continuation ?? null,
       referenceUsage: { ...mediaCounts.value, image: mediaCounts.value.image + referenceUrls(selectedModel.value).length },
       ...(isZealmanU06.value ? { other: { ...data.value.zealmanSettings, voiceReferences: data.value.h3Prompt.voices }, queueLength: data.value.zealmanQueue.length } : {}),
+      ...(isU10A.value ? {
+        segments: data.value.u10aSegments.prompts.map((prompt, index) => ({ prompt, duration: data.value.u10aSegments.durations[index], imageReferences: data.value.u10aSegments.imageReferences[index], audioReferences: data.value.u10aSegments.audioReferences[index] })),
+        availableReferences: [...u10aImageOptions.value.map(item => ({ ...item, type: "image" as const })), ...u10aAudioOptions.value.map(item => ({ ...item, type: "audio" as const }))],
+      } : {}),
       ...(isH3Prompt.value ? { subjects: data.value.h3Prompt.subjects, audioBindings: data.value.h3Prompt.audioBindings, references: h3ReferenceList.value.map(item => ({
         id: item.id, label: item.name, tag: item.value, sourceNodeId: item.input?.source,
         assetIdentity: item.input ? findNode(item.input.source)?.data.assetIdentity : undefined,
@@ -1206,7 +1406,7 @@ registerGenerationTools({
     if (!isZealmanU06.value && (generating.value || pendingTask.value)) throw new Error("节点存在未完成任务，请先查询或恢复原视频任务；其他创作可使用 createNewGeneration");
     setReviewPrompt(value);
   },
-  updateDescription: "修改视频配置，不启动生成。H3 的 subjects 使用 getConfig 返回的 references.id 绑定主体；同一人物的多个形态放在同一主体，referenceNotes 按引用 id 写清每个形态适用的镜头和状态。续接须先调用完整来源节点的 continueVideo 创建固定来源的新节点，不能在配置中更换或取消来源。续接来源支持长视频，系统内部截取最后最多3秒；用户不必截片，不新增尾段节点。普通视频参考及送入接口的尾段合计最多15秒、20MB。providerId 与 modelId 同时提供。seed 为非负安全整数，null 随机；U06 专属参数取自 videoOptions。mode 使用 matchingModes 原值，referenceImageUrls 须有实际能力支持",
+  updateDescription: "修改视频配置，不启动生成。U10A 使用 segments 设置四段提示词、时长和素材，素材 ID 来自 getConfig.availableReferences，可跨段复用。H3 的 subjects 使用 getConfig 返回的 references.id 绑定主体；同一人物的多个形态放在同一主体，referenceNotes 按引用 id 写清每个形态适用的镜头和状态。续接须先调用完整来源节点的 continueVideo 创建固定来源的新节点，不能在配置中更换或取消来源。续接来源支持长视频，系统内部截取最后最多3秒；用户不必截片，不新增尾段节点。普通视频参考及送入接口的尾段合计最多15秒、20MB。providerId 与 modelId 同时提供。seed 为非负安全整数，null 随机；U06 专属参数取自 videoOptions。mode 使用 matchingModes 原值，referenceImageUrls 须有实际能力支持",
   configSchema: z.strictObject({
     expectedReferenceRevision: z.string().regex(/^[a-f0-9]{64}$/).optional(),
     expectedPromptRevision: z.string().regex(/^[a-f0-9]{64}$/).optional(),
@@ -1225,8 +1425,9 @@ registerGenerationTools({
       accelerated: z.boolean().optional(), steps: z.number().int().min(1).max(99).optional(), upscale: z.boolean().optional(), forceVramCleanupBeforeVae: z.boolean().optional(),
     }).optional(),
     parameters: z.record(z.string().min(1).max(96), z.union([z.string().max(20000), z.number(), z.boolean()])).optional()
-      .describe("平台视频模型扩展参数，仅使用 models[].workflowInputs 声明的字段；U10 的 project、prompt_2/3/4、duration_2/3/4、fight、seed_mode、start_segment 和 segment_count 位于此处"),
+      .describe("平台视频模型扩展参数，仅使用 models[].workflowInputs 声明的字段；四段提示词和时长请使用 segments，其余仅填写平台开放的参数"),
     referenceImageUrls: z.array(z.string().min(1).max(8192)).max(9).optional(),
+    segments: z.array(z.strictObject({ prompt: z.string().trim().min(1).max(20000), duration: z.number().int().min(3).max(15), imageReferences: z.array(z.string().min(1).max(2048)).max(9).optional(), audioReferences: z.array(z.string().min(1).max(2048)).max(3).optional() })).length(4).optional(),
     continuation: z.strictObject({ referenceId: z.string().min(1).max(2048) }).nullable().optional(),
     subjects: z.array(z.strictObject({
       id: z.number().int().min(1).max(128), name: z.string().trim().min(1).max(200),
@@ -1240,7 +1441,7 @@ registerGenerationTools({
   async setConfig(args, signal) {
     signal?.throwIfAborted();
     const initialReferences = referenceSnapshot();
-    const initialPrompt = data.value.prompt;
+    const initialPrompt = isU10A.value ? JSON.stringify(data.value.u10aSegments.prompts) : data.value.prompt;
     if (args.expectedReferenceRevision && args.expectedReferenceRevision !== await referenceRevision(initialReferences)) throw new Error("引用或源素材已变化，请用 getReferences 核对本段后重新写入；本次未修改");
     if (args.expectedPromptRevision && args.expectedPromptRevision !== await referenceRevision(initialPrompt)) throw new Error("提示词已被修改，请读取当前稿并保留用户新改动；本次未修改");
     if (generating.value || deleting.value || pendingTask.value || taskChecking.value || uploadingReferences.value || zealmanEnqueuing.value) throw new Error("节点正在处理或有待恢复任务，请稍后修改配置");
@@ -1252,6 +1453,11 @@ registerGenerationTools({
     if (!choice) throw new Error("请选择 getConfig 返回的有效视频模型");
     if (data.value.zealmanQueue.length && JSON.stringify([choice.providerId, choice.modelId]) !== data.value.model) throw new Error("请先完成或移除队列，再切换模型");
     const u06 = choice.providerId === "zealmanH3" && choice.modelId === "u06";
+    const u10a = choice.providerId === "yixianVideo" && choice.modelId === "yixian-h3-u10a";
+    if (args.segments && args.duration !== undefined && args.duration !== args.segments[0]?.duration) throw new Error("第一段时长和 duration 不一致");
+    if (args.segments && !u10a) throw new Error("segments 仅用于 U10A 四段连续生成");
+    if (u10a && (args.subjects || args.audioBindings || args.continuation)) throw new Error("U10A 各段请使用 segments 绑定素材");
+    if (u10a && Object.keys(args.parameters ?? {}).some(key => /^(prompt|duration)_[234]$/.test(key))) throw new Error("请通过 segments 设置四段提示词和时长");
     if (args.other && !u06) throw new Error("当前模型不支持 U06 专属参数");
     if (args.parameters && (choice.providerId !== "yixianVideo" || !choice.workflowInputs)) throw new Error("当前模型未声明平台扩展参数");
     const modelKey = JSON.stringify([choice.providerId, choice.modelId]);
@@ -1307,7 +1513,7 @@ registerGenerationTools({
     if (args.referencePurposes && Object.keys(args.referencePurposes).some(id => !h3ReferenceList.value.some(item => item.id === id))) throw new Error("referencePurposes 只能说明 getReferences 返回的真实素材id");
     signal?.throwIfAborted();
     if (args.expectedReferenceRevision && initialReferences !== referenceSnapshot()) throw new Error("配置核对期间引用已变化，本次未修改，请重新读取 getReferences");
-    if (args.expectedPromptRevision && initialPrompt !== data.value.prompt) throw new Error("配置核对期间提示词已变化，本次未修改，请读取当前稿");
+    if (args.expectedPromptRevision && initialPrompt !== (isU10A.value ? JSON.stringify(data.value.u10aSegments.prompts) : data.value.prompt)) throw new Error("配置核对期间提示词已变化，本次未修改，请读取当前稿");
     const audioBindings = Object.entries(args.audioBindings ?? {});
     let nextH3Prompt: H3PromptState | undefined;
     let nextPrompt = data.value.prompt;
@@ -1330,6 +1536,19 @@ registerGenerationTools({
       }
       nextPrompt = h3GenerationPrompt(nextPrompt, references, nextH3Prompt, true);
     }
+    if (args.segments) {
+      const availableDurations = getDurations(choice);
+      if (args.segments.some(segment => !availableDurations.includes(segment.duration))) throw new Error(`U10A 每段时长必须在 ${availableDurations.join("、")} 秒中选择`);
+      const imageIds = new Set(u10aImageOptions.value.map(item => item.id));
+      const audioIds = new Set(u10aAudioOptions.value.map(item => item.id));
+      for (const [index, segment] of args.segments.entries()) {
+        const images = segment.imageReferences ?? [];
+        const audios = segment.audioReferences ?? [];
+        if (audios.length && !images.length) throw new Error(`第 ${index + 1} 段使用音频时须同时选择图片`);
+        if (new Set(images).size !== images.length || images.some(id => !imageIds.has(id))) throw new Error(`U10A 第 ${index + 1} 段图片 references 必须使用 getConfig 返回的可用图片 ID`);
+        if (new Set(audios).size !== audios.length || audios.some(id => !audioIds.has(id))) throw new Error(`U10A 第 ${index + 1} 段音频 references 必须使用 getConfig 返回的可用音频 ID`);
+      }
+    }
     data.value.model = JSON.stringify([choice.providerId, choice.modelId]);
     if (args.referencePurposes) purposeData.value.referencePurposes = { ...args.referencePurposes };
     if (options && other) {
@@ -1339,12 +1558,22 @@ registerGenerationTools({
     }
     if (args.referenceImageUrls !== undefined) data.value.referenceImageUrlsText = args.referenceImageUrls.join("\n");
     data.value.duration = duration;
+    if (u10a && args.duration !== undefined) data.value.u10aSegments.durations[0] = args.duration;
     data.value.resolution = resolution;
     if (args.ratio !== undefined) data.value.ratio = args.ratio;
     if (mode !== undefined) data.value.mode = JSON.stringify(mode);
     if (args.generateAudio !== undefined && audio.canToggle) data.value.generateAudio = args.generateAudio;
     if (args.seed !== undefined) data.value.seed = args.seed;
     if (parameters) data.value.videoParameters = { ...data.value.videoParameters, [modelKey]: parameters };
+    if (args.segments) {
+      data.value.u10aSegments = {
+        prompts: args.segments.map(segment => segment.prompt), durations: args.segments.map(segment => segment.duration),
+        imageReferences: args.segments.map(segment => segment.imageReferences ?? []), audioReferences: args.segments.map(segment => segment.audioReferences ?? []),
+      };
+      data.value.prompt = args.segments[0]!.prompt;
+      data.value.promptModel = data.value.prompt.split("\n").map(text => [{ type: "Write", text }]);
+      data.value.duration = args.segments[0]!.duration;
+    }
     if (nextH3Prompt) {
       data.value.h3Prompt = nextH3Prompt;
       if (nextPrompt !== data.value.prompt) setReviewPrompt(nextPrompt);

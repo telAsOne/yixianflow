@@ -10,7 +10,7 @@ import { getSettings } from "@/utils/conf";
 import { getMediaProvider, listMediaProviders, loadMediaProviderSource, mediaErrorMessage } from "@/utils/media/provider";
 import { lockWorkspaceFiles, resolveWorkspacePath, writeWorkspaceFile } from "@/utils/workspace/files";
 import { beginWorkspaceOperation } from "@/utils/workspace/activity";
-import { runVideoTask } from "@/utils/media/videoTasks";
+import { getVideoTask, runVideoTask } from "@/utils/media/videoTasks";
 export { getVideoTask, getVideoTaskRequest } from "@/utils/media/videoTasks";
 import { runImageTask } from "@/utils/media/imageTasks";
 import { preparePlatformReferences, uploadPlatformReferences } from "@/utils/media/upload";
@@ -209,11 +209,19 @@ async function generateMediaResult(
   if (!motionTransfer && !request.prompt.trim()) invalid("请输入生成提示词");
   const savedImages = imageTask ? await imageTask.readResult() : undefined;
   const restoring = videoTask?.requestSaved === true || imageTask?.requestSaved === true || !!savedImages;
-  if (!restoring) await refreshConfig(false);
-  signal?.throwIfAborted();
   const outputDirectory = request.outputDirectory ?? "assets/generated";
+  const catalogRequest = request.providerId === "yixianVideo" && request.modelId.startsWith("media-gen-");
+  const previous = catalogRequest && mediaType === "video" && !videoTask && request.operationId
+    ? await getVideoTask(directory, outputDirectory) : undefined;
+  const accepted = videoTask?.state.taskId || (previous?.operationId === request.operationId && previous?.modelId === request.modelId && previous?.taskId);
+  if (!restoring && !accepted) await refreshConfig(false);
+  signal?.throwIfAborted();
   const providerInfo = await getMediaProvider(request.providerId);
-  const model = providerInfo.models.find(model => model.id === request.modelId && model.type === mediaType);
+  const current = providerInfo.models.find(model => model.id === request.modelId && model.type === mediaType);
+  // 已经有远端任务 ID 的视频和已落盘的图片只允许恢复原结果。runVideoTask 会再次核对请求和账户。
+  const recoverOnly = catalogRequest && ((mediaType === "video" && !!accepted) || (mediaType === "image" && !!savedImages));
+  const model: typeof current = current ?? (recoverOnly
+    ? { id: request.modelId, type: mediaType, label: request.modelId, taskRecovery: mediaType === "video" } : undefined);
   if (!model) throw Object.assign(new Error("所选媒体模型不存在或类型不匹配，请重新选择"), { status: 400, code: "toonflow.model_unavailable" });
   const configurations = record(getSettings().mediaProviderConfigs);
   const provider = await loadMediaProviderSource(providerInfo.source, record(configurations[providerInfo.id]), signal, undefined, directory, videoTask, imageTask);
@@ -221,7 +229,22 @@ async function generateMediaResult(
   if (typeof generate !== "function") invalid(t`此供应商不支持${translateMessage({ image: "图片", video: "视频", audio: "音频" }[mediaType])}生成`);
   const rules = Array.isArray(provider.rules) ? provider.rules : [];
   if (rules.some(rule => rule.field === "apiKey") && (typeof provider.config.apiKey !== "string" || !provider.config.apiKey.trim())) invalid("请先在媒体模型设置中配置供应商 API Key");
-  if (!videoTask?.requestSaved) {
+  if (!videoTask?.requestSaved && !recoverOnly) {
+    if (catalogRequest) {
+      const catalog = model.catalog;
+      if (!catalog) invalid("当前规格已下架，请刷新模型列表");
+      if (request.firstFrame || request.lastFrame || request.continuation) invalid("当前规格不支持首尾帧或视频续接");
+      const limits = catalog.limits;
+      const images = request.images?.length ?? 0;
+      const videos = request.videos?.length ?? 0;
+      const audios = request.audios?.length ?? 0;
+      if (images > limits.max_images || videos > limits.max_videos || audios > limits.max_audios ||
+        limits.max_total && images + videos + audios > limits.max_total) invalid("参考素材超过当前规格上限");
+      if (catalog.referenceVideo !== (videos > 0)) invalid(catalog.referenceVideo ? "当前规格必须提供参考视频" : "请选择支持视频参考的规格");
+      if (limits.audio_requires_visual && audios && !images && !videos) invalid("参考音频需要搭配图片或视频");
+      if (limits.prompt_max && Array.from(request.prompt).length > limits.prompt_max || new TextEncoder().encode(request.prompt).length > 64000)
+        invalid("提示词超过当前规格上限");
+    }
     if (mediaType === "video" && providerInfo.id === "yixianVideo") resolveVideoParameters(model, request.other);
     if (mediaType === "video") validateVideoContinuation(request, model);
     if (mediaType === "video" && typeof model.minReferenceImages === "number" && (request.images?.length ?? 0) + (request.referenceImageUrls?.length ?? 0) + (request.continuation ? 1 : 0) < model.minReferenceImages) invalid(`当前模型至少需要 ${model.minReferenceImages} 张参考图片`);
@@ -269,6 +292,8 @@ async function generateMediaResult(
       if (source) videos.splice(request.continuation!.videoIndex, 0, await uploadVideoContinuationSource(directory, source, signal));
       if (request.firstFrame) firstFrame = uploaded[index++];
       if (request.lastFrame) lastFrame = uploaded[index];
+    } else if (mediaType === "image" && catalogRequest) {
+      images = await uploadPlatformReferences(directory, references, signal);
     } else if (mediaType === "image") {
       const prepared = await preparePlatformReferences(directory, references, signal, getConfigState().imageTotalMaxBytes);
       images = await Promise.all(prepared.map(async item => ({ type: "file" as const, file: await objectBlob(item.path, { type: item.mimeType, multipart: true }), mimeType: item.mimeType, name: item.name })));
@@ -289,7 +314,7 @@ async function generateMediaResult(
       firstFrame, lastFrame,
       ratio: request.ratio, resolution: request.resolution, duration: request.duration,
       generateAudio: request.generateAudio, mode: request.mode, seed: request.seed,
-      other: request.other,
+      other: request.other, segmentReferences: request.segmentReferences,
     }));
   if (!Array.isArray(assets) || !assets.length) invalid("供应商未返回生成结果");
   if (videoTask && assets.length !== 1) invalid("此任务应生成一条视频");

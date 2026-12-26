@@ -20,7 +20,17 @@ const videoInputRuleSchema = z.object({
   min_length: z.number().int().nonnegative().optional(), max_length: z.number().int().nonnegative().optional(),
   options: z.array(z.string()).optional(), option_labels: z.record(z.string(), z.string()).optional(),
 });
+const catalogSchema = z.object({
+  billingUnit: z.enum(["per_second", "per_image", "per_request"]),
+  resolution: z.string().max(64), referenceVideo: z.boolean(),
+  limits: z.object({
+    max_images: z.number().int().nonnegative(), max_videos: z.number().int().nonnegative(), max_audios: z.number().int().nonnegative(),
+    max_total: z.number().int().positive().optional(), prompt_max: z.number().int().positive().optional(),
+    ratios: z.array(z.string()).optional(), audio_requires_visual: z.boolean().optional(),
+  }),
+});
 export const modelSchema = z.object({
+  catalog: catalogSchema.optional(),
   id: z.string().min(1).max(200), label: z.string().min(1).max(200),
   protocol: z.enum(["openai-completions", "openai-responses", "anthropic-messages"]).optional(),
   contextWindow: z.number().int().positive().optional(), maxOutputTokens: z.number().int().positive().optional(), think: z.boolean().optional(),
@@ -50,7 +60,7 @@ const videoCategorySchema = createCategorySchema(modelSchema.required({ audio: t
 const usageSchema = z.record(z.string(), z.object({ unit: z.string().optional() })).nullable().transform(value => value ?? undefined);
 const expressionPricingSchema = z.object({ billing_mode: z.string().optional(), billing_expr: z.string().optional(),
   billing_usage_schema: usageSchema.optional() });
-const mediaPricingSchema = z.object({ groupRatio: z.number().nonnegative(), quotaPerUnit: z.number().positive(),
+const mediaPricingSchema = z.object({ catalog: catalogSchema.optional(), groupRatio: z.number().nonnegative(), quotaPerUnit: z.number().positive(),
   price: expressionPricingSchema.extend({ quota_type: z.number(), model_price: z.number().nonnegative(),
     model_ratio: z.number().nonnegative(), completion_ratio: z.number().nonnegative(),
     billing_plugin_variants: z.array(expressionPricingSchema.required({ billing_mode: true, billing_expr: true })).nullish().transform(value => value ?? undefined),
