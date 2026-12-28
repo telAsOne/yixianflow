@@ -23,7 +23,19 @@
           <span class="dockLabel">素材库</span>
         </el-button>
       </el-tooltip>
-      <el-button v-if="taskCenterAvailable()" class="dockButton" text :disabled="disabled" aria-label="任务中心" @click="openTasks">
+      <el-button v-if="taskCenterAvailable()" class="dockButton" text :disabled="disabled" aria-label="创建图片" @click="openTasks('image')">
+        <icon-photo :size="18" aria-hidden="true" />
+        <span class="dockLabel">创建图片</span>
+      </el-button>
+      <el-button v-if="taskCenterAvailable()" class="dockButton" text :disabled="disabled" aria-label="创建视频" @click="openTasks('video')">
+        <icon-video :size="18" aria-hidden="true" />
+        <span class="dockLabel">创建视频</span>
+      </el-button>
+      <el-button v-if="taskCenterAvailable()" class="dockButton" text :disabled="disabled" aria-label="创建音频" @click="openTasks('audio')">
+        <icon-music :size="18" aria-hidden="true" />
+        <span class="dockLabel">创建音频</span>
+      </el-button>
+      <el-button v-if="taskCenterAvailable()" class="dockButton" text :disabled="disabled" aria-label="任务中心" @click="openTasks()">
         <icon-list-check :size="18" aria-hidden="true" />
         <span class="dockLabel">任务中心</span>
       </el-button>
@@ -51,7 +63,7 @@
 
 <script setup lang="ts">
 import { ref } from "vue";
-import { IconListCheck } from "@tabler/icons-vue";
+import { IconListCheck, IconMusic, IconPhoto, IconVideo } from "@tabler/icons-vue";
 import { taskCenterAvailable } from "../useTaskCenter";
 import { translate } from "@toonflow/i18n/vue";
 import type { useNodeCreation } from "../useNodeCreation";
@@ -67,8 +79,9 @@ function release(event: MouseEvent) {
   if (event.detail) (event.currentTarget as HTMLElement).blur();
 }
 
-function openTasks() {
-  window.open("/media-tasks", "_blank", "noopener,noreferrer");
+function openTasks(kind?: "image" | "video" | "audio") {
+  const query = kind ? "?create=" + kind : "";
+  window.open("/media-tasks" + query, "_blank", "noopener,noreferrer");
 }
 </script>
 
