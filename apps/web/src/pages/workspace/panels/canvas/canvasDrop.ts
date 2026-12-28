@@ -83,6 +83,7 @@ type CanvasFileContext = {
   availableNodes: { type: string }[];
   signal: AbortSignal;
   imports: Map<string, CanvasFileImport>;
+  onAdded?(): void;
   flow: Pick<ReturnType<typeof useVueFlow>, "addNodes" | "screenToFlowCoordinate">;
 };
 
@@ -100,11 +101,11 @@ export async function dropCanvasFiles(event: DragEvent, context: CanvasFileConte
   }
 }
 
-export async function importCanvasFiles(droppedFiles: (File | string)[], position: { x: number; y: number }, context: CanvasFileContext): Promise<boolean[]> {
+export async function importCanvasFiles(droppedFiles: (File | string)[], position: { x: number; y: number }, context: CanvasFileContext) {
   const { signal, flow, availableNodes } = context;
   signal.throwIfAborted();
   const files = useWorkspaceFiles(context.directory);
-  const tasks: { item: CanvasFileImport; run(): Promise<boolean> }[] = [];
+  const tasks: { item: CanvasFileImport; run(): Promise<void> }[] = [];
   for (const [index, source] of droppedFiles.entries()) {
     const name = typeof source === "string" ? source.split("/").pop()! : source.name;
     const mimeType = inferredMediaType(typeof source === "string" ? { name, type: "" } : source);
@@ -129,8 +130,8 @@ export async function importCanvasFiles(droppedFiles: (File | string)[], positio
     // ACT: 上传卡片只存在于当前视图；正式文件落盘后才进入画布和撤销历史，不保存本地预览地址或半成品节点。
     context.imports.set(id, item);
     signal.addEventListener("abort", item.remove, { once: true });
-    async function run(): Promise<boolean> {
-      if (signal.aborted || pending) return false;
+    async function run() {
+      if (signal.aborted || pending) return;
       pending = true;
       item.status = "reading";
       item.progress = 0;
@@ -158,13 +159,12 @@ export async function importCanvasFiles(droppedFiles: (File | string)[], positio
         flow.addNodes({ id, type, position: { ...item.position },
           data: kind === "text" ? { label: name, textSnapshot } : { label: name, outputs: { [item.kind]: output } } });
         copiedPath = undefined;
+        context.onAdded?.();
         await nextTick();
         item.remove();
-        return true;
       } catch (error) {
         if (copiedPath) await files.remove(copiedPath).catch(showError);
         if (!signal.aborted) { item.status = "error"; item.error = errorMessage(error); }
-        return false;
       } finally {
         pending = false;
       }
@@ -178,12 +178,7 @@ export async function importCanvasFiles(droppedFiles: (File | string)[], positio
     tasks.forEach(({ item }) => item.remove());
     throw error;
   }
-  const results: boolean[] = [];
-  for (const task of tasks) {
-    if (signal.aborted) { results.push(false); continue; }
-    results.push(await task.run());
-  }
-  return results;
+  for (const task of tasks) { if (signal.aborted) break; await task.run(); }
 }
 
 function errorMessage(error: unknown) {
