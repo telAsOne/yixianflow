@@ -23,6 +23,10 @@
           <span class="dockLabel">素材库</span>
         </el-button>
       </el-tooltip>
+      <el-button v-if="taskCenterAvailable()" class="dockButton" text :disabled="disabled" aria-label="任务中心" @click="openTasks">
+        <icon-list-check :size="18" aria-hidden="true" />
+        <span class="dockLabel">任务中心</span>
+      </el-button>
       <el-popover v-if="starters.length" v-model:visible="startersVisible" trigger="click" placement="right-start" :width="260" :showArrow="false" :offset="10">
         <template #reference>
           <span class="dockTrigger">
@@ -47,6 +51,8 @@
 
 <script setup lang="ts">
 import { ref } from "vue";
+import { IconListCheck } from "@tabler/icons-vue";
+import { taskCenterAvailable } from "../useTaskCenter";
 import { translate } from "@toonflow/i18n/vue";
 import type { useNodeCreation } from "../useNodeCreation";
 
@@ -59,6 +65,10 @@ const startersVisible = ref(false);
 // 鼠标点击后归还焦点，使新建节点可直接用画布快捷键操作；键盘触发时保留焦点位置。
 function release(event: MouseEvent) {
   if (event.detail) (event.currentTarget as HTMLElement).blur();
+}
+
+function openTasks() {
+  window.open("/media-tasks", "_blank", "noopener,noreferrer");
 }
 </script>
 

@@ -148,7 +148,7 @@ export function useCanvasClipboard(flow: ReturnType<typeof useVueFlow>, options:
     if (!directory) return false;
     const canvasSignal = options.signal();
     try {
-      await options.batchHistory(async () => { await importCanvasFiles(files, position, { directory, availableNodes: options.availableNodes.value, signal: canvasSignal, imports: options.imports, flow }); });
+      await options.batchHistory(() => importCanvasFiles(files, position, { directory, availableNodes: options.availableNodes.value, signal: canvasSignal, imports: options.imports, flow }));
       return true;
     } catch (error) {
       if (!canvasSignal.aborted) ElMessage.error(error instanceof Error ? error.message : "剪贴板内容导入失败");
