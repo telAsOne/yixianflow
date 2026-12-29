@@ -4,7 +4,7 @@ import { accountFetch, getAccount, getBaseUrl } from "./index";
 import { defaultUploadLimits, platformConfigSchema, type PlatformConfig } from "@/types/account";
 import { getMediaProvider, saveMediaProvider } from "@/utils/media/provider";
 import yixian from "@toonflow/providers/language/yixian";
-import { normalizeMediaModel } from "@toonflow/providers/media/yixianVideo";
+import { isCatalogModel, normalizeMediaModel } from "@toonflow/providers/media/yixianVideo";
 import { isWebMode } from "@/lib/webContext";
 import { hashWebToken, saveWebManagedSettings } from "@/utils/web/store";
 import type { Provider } from "@toonflow/providers";
@@ -27,14 +27,15 @@ export function getManagedConfig() {
   return parsed.success ? parsed.data : undefined;
 }
 
-export function getManagedMediaModels(config: PlatformConfig | undefined): (Provider["models"][number] & { type: "image" | "video" })[] {
+export function getManagedMediaModels(config: PlatformConfig | undefined): (Provider["models"][number] & { type: "image" | "video" | "audio" })[] {
   if (!config) return [];
   const { image, video } = config.categories;
   return [
     ...(image.enabled ? image.models.map(model => ({ ...model, type: "image" as const })) : []),
     ...(video.enabled ? video.models.filter(model => !model.id.startsWith("yixian-h3-") || !config.videoWorkflows || config.videoWorkflows[model.id]).map(model => ({ ...model, type: "video" as const, taskRecovery: true, referenceInput: "platformAsset" as const,
       workflowInputs: config.videoWorkflows?.[model.id]?.inputs, requiresReferenceMedia: config.videoWorkflows?.[model.id]?.requires_reference_media })) : []),
-  ].filter(model => !model.id.startsWith("media-gen-") || !!config.pricing?.[model.id]?.catalog)
+    ...(config.categories.audio.enabled ? config.categories.audio.models.map(model => ({ ...model, type: "audio" as const, referenceInput: "platformAsset" as const })) : []),
+  ].filter(model => !isCatalogModel(model.id) || !!config.pricing?.[model.id]?.catalog)
     .map(model => normalizeMediaModel({ ...model, catalog: config.pricing?.[model.id]?.catalog, mode: model.mode as Provider["models"][number]["mode"] }));
 }
 

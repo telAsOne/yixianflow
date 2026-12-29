@@ -13,7 +13,7 @@ function modelPriceLabel(model?: NodeMediaModel) {
     return `US$${value > 0 && value < 0.00000001 ? value.toExponential(2) : new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 8 }).format(value)}`;
   };
   if (pricing.catalog) {
-    const unit = { per_second: "秒", per_request: "次", per_image: "张" }[pricing.catalog.billingUnit];
+    const unit = { per_second: "秒", per_request: "次", per_image: "张", per_10k_characters: "万字符" }[pricing.catalog.billingUnit];
     return price.model_price > 0 ? `${money(price.model_price)}/${unit}` : "价格暂不可用";
   }
   const variants = price.billing_plugin_variants?.length ? price.billing_plugin_variants : [price];

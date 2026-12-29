@@ -13,7 +13,8 @@ type VideoMode =
 
 interface ProviderModel {
   catalog?: {
-    billingUnit: "per_second" | "per_request" | "per_image";
+    audioOperation?: string;
+    billingUnit: "per_second" | "per_request" | "per_image" | "per_10k_characters";
     resolution: string;
     referenceVideo: boolean;
     limits: { max_images: number; max_videos: number; max_audios: number; max_total?: number; prompt_max?: number; ratios?: string[]; audio_requires_visual?: boolean };
@@ -127,6 +128,8 @@ type MediaInput =
   | { type: "file"; file: Blob; mimeType: string; name: string }
   | { type: "base64"; data: string; mimeType: string; name?: string }
   | { type: "binary"; data: Uint8Array; mimeType: string; name?: string };
+
+type MediaInputReference = MediaInput & { assetId?: string };
 
 /** 仅由宿主持久化下载签发，生成流程核对对象身份后接收，不接受供应商自行指定文件。 */
 type DownloadedVideoAsset = { type: "file"; path: string; mimeType: "video/mp4"; mediaType: "video" };
@@ -248,9 +251,10 @@ type AudioRequest = MediaRequest & {
   /** 音频创作或语音风格提示词，可与待朗读的 text 分开传入。 */
   prompt?: string;
   /** 参考音频，可附带该段音频的准确转写文本；上传或复刻流程由供应商处理。 */
-  audios?: (MediaInput & { text?: string })[];
+  audios?: (MediaInputReference & { text?: string })[];
+  videos?: MediaInput[];
   /** 音频创作参考图；数量以及能否与参考音频同传，由供应商按模型校验。 */
-  images?: MediaInput[];
+  images?: MediaInputReference[];
   /** 系统或已复刻的音色标识，由供应商映射到平台的音色参数。 */
   voice?: string;
   /** 语速倍率，1 为正常语速；供应商负责转换平台的语速刻度。 */
@@ -269,6 +273,8 @@ type AudioRequest = MediaRequest & {
   format?: string;
   /** 输出采样率，单位 Hz。 */
   sampleRate?: number;
+  audio?: string;
+  other?: Record<string, unknown>;
   /** 输出编码码率，单位 kbps；仅适用于支持配置码率的格式，由供应商转换平台单位。 */
   bitrateKbps?: number;
 } & ({ text: string } | { prompt: string });

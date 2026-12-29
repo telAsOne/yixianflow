@@ -218,7 +218,6 @@ import { useCanvasSave } from "./useCanvasSave";
 import { useDocumentNodes } from "./useDocumentNodes";
 import { useRemoteNodes } from "./useRemoteNodes";
 import { useNodeCreation } from "./useNodeCreation";
-import { useTaskCenter } from "./useTaskCenter";
 import { useCanvasClipboard } from "./useCanvasClipboard";
 import canvasConflict from "./components/canvasConflict.vue";
 import canvasCollaboration from "./components/canvasCollaboration.vue";
@@ -601,46 +600,6 @@ async function createFromStarter(id: string) {
     if (!canvasController.signal.aborted) ElMessage.error(error instanceof Error ? error.message : "画布操作失败");
   }
 }
-
-const taskImportSession = shallowRef(new AbortController());
-watch([webUserId, readOnly, () => props.active, canvasReloading, () => project.value?.directory, canvasId], () => {
-  taskImportSession.value.abort();
-  taskImportSession.value = new AbortController();
-}, { flush: "sync" });
-onScopeDispose(() => taskImportSession.value.abort());
-
-useTaskCenter(() => {
-  const directory = project.value?.directory;
-  const path = canvasId.value;
-  if (!canCreate.value || !directory || !path || canvasReloading.value) return;
-  const signal = AbortSignal.any([canvasController.signal, taskImportSession.value.signal]);
-  return {
-    name: [project.value?.name, path.split("/").at(-1)?.replace(/\.json$/i, "")].filter(Boolean).join(" · "),
-    signal,
-    async add(file) {
-      const position = nodeCreation.viewportCenter();
-      if (!position || signal.aborted || !canCreate.value || canvasId.value !== path || project.value?.directory !== directory) return false;
-      cancelNodePlacement();
-      const center = { ...position };
-      const nodes = flow.getNodes.value;
-      for (let step = 0; step <= nodes.length; step++) {
-        position.x = center.x - 140 + (step % 3 - 1) * 340;
-        position.y = center.y - 110 + Math.floor(step / 3) * 300;
-        if (!nodes.some(node => Math.abs(node.computedPosition.x - position.x) < 300 && Math.abs(node.computedPosition.y - position.y) < 245)) break;
-      }
-      let added = false;
-      await canvasHistory.batch(async () => {
-        await importCanvasFiles([file], position, {
-          directory, availableNodes: availableNodes.value, signal, imports: fileImports, flow,
-          onAdded() { added = true; },
-        });
-      });
-      if (!added || signal.aborted || readOnly.value) return false;
-      await flushCanvasSave();
-      return !signal.aborted && !canvasDirty.value && !canvasSaveError.value;
-    },
-  };
-});
 
 function uploadAtCenter() {
   cancelNodePlacement();

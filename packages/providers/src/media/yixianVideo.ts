@@ -14,11 +14,15 @@ type YixianResponse = {
   continuation?: { color_status?: string; message?: string; original_asset_id?: string };
   error?: unknown;
   message?: string;
-  data?: { asset?: { id?: string; media_type?: string }; id?: string; task_id?: string; status?: string; error?: unknown };
+  url?: string;
+  urls?: string[];
+  data?: { asset?: { id?: string; media_type?: string }; id?: string; task_id?: string; status?: string; error?: unknown; url?: string; urls?: string[] };
 };
 type YixianSnapshot = { base: string; body: { model: string; parameters: Record<string, unknown> } | { model: string; prompt: string; seconds: number; resolution?: string; ratio?: string; images: string[]; videos: string[]; audios: string[] }; continuation?: { request_id: string; source: { asset_id: string } | { task_id: string } } };
 
 export const commonImageRatios = ["1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9"];
+const catalogModelPattern = /^(?:media-gen-[a-z0-9][a-z0-9.-]{2,110}|[A-Z][0-9]{2}-[A-Za-z0-9][A-Za-z0-9.-]{2,110})$/;
+export const isCatalogModel = (model: string) => catalogModelPattern.test(model);
 const imageSizePixels = new Map([["1K", "1024x1024"], ["2K", "2048x2048"], ["4K", "3840x2160"]]);
 const imageSizeLabels = new Map([...imageSizePixels.keys()].flatMap(size => commonImageRatios.map(ratio => [resolveImageSize(size, ratio)!, size] as const)));
 
@@ -212,7 +216,7 @@ async function createSnapshot(context: ProviderContext, base: string, headers: R
     if (model.audio === undefined) throw new Error("当前模型未声明声音能力，不能用 generateAudio 判断或切换声音");
     if (model.audio === false && request.generateAudio || model.audio === true && !request.generateAudio) throw new Error("声音设置不符合模型声明");
   }
-  if (request.model.startsWith("media-gen-")) {
+  if (isCatalogModel(request.model)) {
     const catalog = model.catalog;
     if (!catalog || typeof duration !== "number" || !Number.isSafeInteger(duration) || duration <= 0 || duration > 3600)
       throw new Error("当前视频规格不可用，请刷新模型");
@@ -332,7 +336,7 @@ async function generateImage(this: ProviderContext, request: ImageRequest): Prom
   const fields = { model: request.model, prompt: request.prompt, n, ...(outputSize ? { size: outputSize } : {}), ...(ratio ? { aspect_ratio: ratio } : {}) };
   const headers: Record<string, string> = { Authorization: `Bearer ${this.config.apiKey}` };
   let body: RequestInit["body"];
-  const catalogImage = request.model.startsWith("media-gen-");
+  const catalogImage = isCatalogModel(request.model);
   if (catalogImage) {
     const catalog = model.catalog;
     if (!catalog || n !== 1 || images.length > catalog.limits.max_images) throw new Error("当前图片规格或参考数量不可用");
@@ -374,6 +378,96 @@ async function wait(context: ProviderContext, milliseconds: number) {
   });
 }
 
+async function generateAudio(this: ProviderContext<ProviderConfig<typeof rules>>, request: AudioRequest): Promise<MediaAsset[]> {
+  const model = modelFor(this, request.model, "audio");
+  const catalog = model.catalog;
+  if (!catalog?.audioOperation) throw new Error("当前音频模型未声明可用的生成操作");
+  const images = request.images ?? [];
+  const videos = request.videos ?? [];
+  const audios = request.audios ?? [];
+  const limits = catalog.limits;
+  const total = images.length + videos.length + audios.length;
+  if (images.length > limits.max_images || videos.length > limits.max_videos ||
+    audios.length > limits.max_audios || limits.max_total && total > limits.max_total)
+    throw new Error("参考素材超过当前音频规格上限");
+  const url = new URL(this.config.apiUrl.trim());
+  if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash || !["/", "/v1", "/v1/"].includes(url.pathname))
+    throw new Error("UnionAIGC API 地址须为 HTTPS 站点根地址或 /v1 地址");
+  const apiKey = this.config.apiKey.trim().replace(/^Bearer\s+/i, "").trim();
+  if (!apiKey) throw new Error("请登录 UnionAIGC 账户");
+  const base = url.origin;
+  const headers = { Authorization: "Bearer " + apiKey, "Content-Type": "application/json" };
+  const body = {
+    model: request.model,
+    prompt: request.prompt,
+    text: request.text,
+    voice: request.voice,
+    speed: request.speed,
+    volume: request.volume,
+    pitch: request.pitch,
+    emotion: request.emotion,
+    language: request.language,
+    normalizeText: request.normalizeText,
+    format: request.format,
+    sampleRate: request.sampleRate,
+    audio: request.audio,
+    ...request.other,
+    images: images.map(catalogReferenceUrl),
+    videos: videos.map(catalogReferenceUrl),
+    audios: audios.map(catalogReferenceUrl),
+  };
+  const response = await this.tool.fetch(base + "/media-catalog/audio", {
+    method: "POST",
+    headers,
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(130000),
+    timeout: false,
+    redirect: "error",
+  });
+  let result = JSON.parse((await readBytes(response, 4 * 1024 * 1024)).toString("utf8")) as YixianResponse;
+  const taskId = result.id ?? result.data?.id ?? result.data?.task_id;
+  if (!response.ok || !taskId)
+    throw new Error(this.tool.errorMessage(result) || "音频任务提交失败（HTTP " + response.status + "）");
+  const deadline = Date.now() + 10 * 60 * 1000;
+  while (!["SUCCESS", "FAILED", "FAILURE"].includes(result.status ?? result.data?.status ?? "")) {
+    this.signal?.throwIfAborted();
+    if (Date.now() >= deadline) throw new Error("音频任务仍在运行，请稍后从任务中心查看");
+    await new Promise<void>((resolve, reject) => {
+      const signal = this.signal;
+      const abort = () => { clearTimeout(timer); signal?.removeEventListener("abort", abort); reject(signal?.reason); };
+      const timer = setTimeout(() => { signal?.removeEventListener("abort", abort); resolve(); }, 2500);
+      signal?.addEventListener("abort", abort, { once: true });
+      if (signal?.aborted) abort();
+    });
+    const query = await this.tool.fetch(base + "/media-catalog/audio/" + encodeURIComponent(taskId), {
+      headers,
+      signal: this.signal,
+      timeout: false,
+      redirect: "error",
+    });
+    result = JSON.parse((await readBytes(query, 4 * 1024 * 1024)).toString("utf8")) as YixianResponse;
+    if (!query.ok) throw new Error(this.tool.errorMessage(result) || "音频任务查询失败（HTTP " + query.status + "）");
+  }
+  if (["FAILED", "FAILURE"].includes(result.status ?? result.data?.status ?? ""))
+    throw new Error(this.tool.errorMessage(result) || "音频任务生成失败");
+  const outputURL = result.url ?? result.urls?.[0] ?? result.data?.url ?? result.data?.urls?.[0];
+  if (!outputURL) throw new Error("音频任务未返回可下载结果");
+  const resolved = new URL(outputURL, base);
+  if (resolved.protocol !== "https:" || resolved.username || resolved.password) throw new Error("音频结果地址无效");
+  const download = await this.tool.fetch(resolved, {
+    headers: { Authorization: "Bearer " + apiKey },
+    signal: this.signal,
+    timeout: false,
+    redirect: "error",
+  });
+  const bytes = await readBytes(download, 150 * 1024 * 1024);
+  if (!download.ok || !bytes.length) throw new Error("音频结果下载失败（HTTP " + download.status + "）");
+  const responseMimeType = download.headers.get("content-type")?.split(";")[0]?.toLowerCase() || "audio/mpeg";
+  const mimeType = responseMimeType === "audio/x-wav" ? "audio/wav" : responseMimeType;
+  if (!mimeType.startsWith("audio/")) throw new Error("音频任务返回了非音频文件");
+  return [{ type: "base64", data: Buffer.from(bytes).toString("base64"), mimeType, mediaType: "audio" }];
+}
+
 export default {
   id: "yixianVideo",
   label: "UnionAIGC",
@@ -383,6 +477,7 @@ export default {
   rules,
   models: [],
   generateImage,
+  generateAudio,
   async generateVideo(request: VideoRequest): Promise<MediaAsset[]> {
     const task = this.videoTask;
     if (!task) throw new Error("UnionAIGC 视频需要持久化任务支持，请从视频节点或媒体生成工具使用");

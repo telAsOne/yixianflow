@@ -21,7 +21,8 @@ const videoInputRuleSchema = z.object({
   options: z.array(z.string()).optional(), option_labels: z.record(z.string(), z.string()).optional(),
 });
 const catalogSchema = z.object({
-  billingUnit: z.enum(["per_second", "per_image", "per_request"]),
+  audioOperation: z.string().optional(),
+  billingUnit: z.enum(["per_second", "per_image", "per_request", "per_10k_characters"]),
   resolution: z.string().max(64), referenceVideo: z.boolean(),
   limits: z.object({
     max_images: z.number().int().nonnegative(), max_videos: z.number().int().nonnegative(), max_audios: z.number().int().nonnegative(),
@@ -71,7 +72,7 @@ const videoWorkflowSchema = z.object({
   inputs: z.record(z.string().min(1).max(96), videoInputRuleSchema),
 });
 export const platformConfigSchema = z.object({ revision: z.string().min(1), min_client_version: z.string(),
-  categories: z.object({ text: textAndImageCategorySchema, image: textAndImageCategorySchema, video: videoCategorySchema }),
+  categories: z.object({ text: textAndImageCategorySchema, image: textAndImageCategorySchema, video: videoCategorySchema, audio: textAndImageCategorySchema }),
   pricing: z.record(z.string(), mediaPricingSchema).optional(), videoWorkflows: z.record(z.string(), videoWorkflowSchema).optional(), limits: uploadLimitsSchema });
 export type PlatformConfig = z.infer<typeof platformConfigSchema>;
 export const accountInfoSchema = z.object({ user: userSchema, balance: z.object({ quota: z.number(), display: z.string() }),

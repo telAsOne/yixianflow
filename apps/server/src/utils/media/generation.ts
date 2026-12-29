@@ -3,7 +3,7 @@ import { mkdir, readFile, realpath, stat, unlink } from "@/utils/media/objectFil
 import { join, relative } from "node:path";
 import { createHash } from "node:crypto";
 import { mediaProviders, type Provider, type VideoTaskContext, type ImageTaskContext } from "@toonflow/providers";
-import { resolveVideoParameters } from "@toonflow/providers/media/yixianVideo";
+import { isCatalogModel, resolveVideoParameters } from "@toonflow/providers/media/yixianVideo";
 import type { GeneratedMedia, MediaGenerationRequest, MediaModel, MediaReference } from "@toonflow/tools-scaffold/runtime";
 import { isMotionTransferModel } from "@toonflow/tool-media-generation/runtime";
 import { getSettings } from "@/utils/conf";
@@ -51,7 +51,7 @@ export async function listMediaModels(): Promise<MediaModel[]> {
   const defaultImage = installedProviders.flatMap(provider => provider.models.map(model => ({ providerId: provider.id, ...model })))
     .find(model => model.type === "image" && model.id === "gpt-image-2.6");
   return installedProviders.flatMap(provider => provider.models.flatMap(model => {
-    if (model.type !== "image" && model.type !== "video") return [];
+    if (model.type !== "image" && model.type !== "video" && model.type !== "audio") return [];
     const builtIn = (mediaProviders as readonly Provider[]).find(item => item.id === provider.id)?.models.find(item => item.id === model.id);
     return [{
       providerId: provider.id, providerLabel: provider.label, modelId: model.id, label: model.label, type: model.type,
@@ -206,11 +206,11 @@ async function generateMediaResult(
 ): Promise<GeneratedMedia[]> {
   signal?.throwIfAborted();
   const motionTransfer = mediaType === "video" && isMotionTransferModel(request.providerId, request.modelId);
-  if (!motionTransfer && !request.prompt.trim()) invalid("请输入生成提示词");
+  if (!motionTransfer && !request.prompt.trim() && !(mediaType === "audio" && request.audio)) invalid("请输入生成提示词");
   const savedImages = imageTask ? await imageTask.readResult() : undefined;
   const restoring = videoTask?.requestSaved === true || imageTask?.requestSaved === true || !!savedImages;
   const outputDirectory = request.outputDirectory ?? "assets/generated";
-  const catalogRequest = request.providerId === "yixianVideo" && request.modelId.startsWith("media-gen-");
+  const catalogRequest = request.providerId === "yixianVideo" && isCatalogModel(request.modelId);
   const previous = catalogRequest && mediaType === "video" && !videoTask && request.operationId
     ? await getVideoTask(directory, outputDirectory) : undefined;
   const accepted = videoTask?.state.taskId || (previous?.operationId === request.operationId && previous?.modelId === request.modelId && previous?.taskId);
@@ -283,7 +283,7 @@ async function generateMediaResult(
       ...(request.videos ?? []).filter((_, index) => index !== request.continuation?.videoIndex).map(item => ({ ...item, mediaType: "video" as const })),
       ...frames.map(item => ({ ...item, mediaType: "image" as const })),
     ];
-    if (mediaType === "video" && model.referenceInput === "platformAsset") {
+    if ((mediaType === "video" || mediaType === "audio" && catalogRequest) && model.referenceInput === "platformAsset") {
       const uploaded = await uploadPlatformReferences(directory, references, signal);
       let index = request.images?.length ?? 0;
       images = uploaded.slice(0, index);
@@ -292,6 +292,11 @@ async function generateMediaResult(
       if (source) videos.splice(request.continuation!.videoIndex, 0, await uploadVideoContinuationSource(directory, source, signal));
       if (request.firstFrame) firstFrame = uploaded[index++];
       if (request.lastFrame) lastFrame = uploaded[index];
+    } else if (mediaType === "audio" && catalogRequest) {
+      const uploaded = await uploadPlatformReferences(directory, references, signal);
+      const imageCount = request.images?.length ?? 0;
+      images = uploaded.slice(0, imageCount);
+      audios = uploaded.slice(imageCount);
     } else if (mediaType === "image" && catalogRequest) {
       images = await uploadPlatformReferences(directory, references, signal);
     } else if (mediaType === "image") {
@@ -302,8 +307,9 @@ async function generateMediaResult(
   signal?.throwIfAborted();
   const assets = savedImages ?? (mediaType === "audio"
     ? await provider.generateAudio!({
-      model: request.modelId, text: request.prompt, images, audios,
+      model: request.modelId, text: request.text || request.prompt, prompt: request.prompt, images, videos, audios, audio: request.audio,
       voice: request.voice, speed: request.speed, volume: request.volume, pitch: request.pitch, language: request.language, format: request.format, sampleRate: request.sampleRate,
+      other: request.other,
     })
     : mediaType === "image"
     ? await provider.generateImage!({ model: request.modelId, prompt: request.prompt, images, ratio: request.ratio, size: request.size })

@@ -7,7 +7,10 @@ import { z } from "zod";
 export type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 export type { FfmpegFactory, FfmpegCommand, FfprobeData } from "@toonflow/ffmpeg/types";
 
-export const toolNameSchema = z.string().max(96).regex(/^[a-z][a-zA-Z0-9]*$/);
+export const toolNameSchema = z
+  .string()
+  .max(96)
+  .regex(/^[a-z][a-zA-Z0-9]*$/);
 export const toolMetadataSchema = z.object({
   name: toolNameSchema,
   version: z.string().trim().min(1).max(100).default(""),
@@ -15,10 +18,27 @@ export const toolMetadataSchema = z.object({
   description: z.string().max(2000),
   prompt: z.string().max(20000).default(""),
   readme: z.string().max(200000).default(""),
-  components: z.array(z.string().max(96).regex(/^[a-z][a-zA-Z0-9_]*$/)).max(100)
-    .refine(names => new Set(names).size === names.length, "工具组件名称不能重复").default([]),
+  components: z
+    .array(
+      z
+        .string()
+        .max(96)
+        .regex(/^[a-z][a-zA-Z0-9_]*$/),
+    )
+    .max(100)
+    .refine((names) => new Set(names).size === names.length, "工具组件名称不能重复")
+    .default([]),
   author: z.string().max(100),
-  github: z.string().refine(value => !value || (URL.canParse(value) && new URL(value).origin === "https://github.com" && !new URL(value).username && !new URL(value).password)),
+  github: z
+    .string()
+    .refine(
+      (value) =>
+        !value ||
+        (URL.canParse(value) &&
+          new URL(value).origin === "https://github.com" &&
+          !new URL(value).username &&
+          !new URL(value).password),
+    ),
   configRules: z.array(z.record(z.string(), z.json())).max(100),
 });
 
@@ -75,10 +95,19 @@ export interface MediaModel {
   isDefault?: boolean;
   pricing?: {
     catalog?: {
-      billingUnit: "per_second" | "per_request" | "per_image";
+      audioOperation?: string;
+      billingUnit: "per_second" | "per_request" | "per_image" | "per_10k_characters";
       resolution: string;
       referenceVideo: boolean;
-      limits: { max_images: number; max_videos: number; max_audios: number; max_total?: number; prompt_max?: number; ratios?: string[]; audio_requires_visual?: boolean };
+      limits: {
+        max_images: number;
+        max_videos: number;
+        max_audios: number;
+        max_total?: number;
+        prompt_max?: number;
+        ratios?: string[];
+        audio_requires_visual?: boolean;
+      };
     };
     groupRatio: number;
     quotaPerUnit: number;
@@ -97,7 +126,13 @@ export interface MediaModel {
       }[];
     };
   };
-  uploadLimits?: { imageMaxBytes: number; audioMaxBytes: number; videoMaxBytes: number; requestTotalMaxBytes: number; maxReferencesPerRequest: number };
+  uploadLimits?: {
+    imageMaxBytes: number;
+    audioMaxBytes: number;
+    videoMaxBytes: number;
+    requestTotalMaxBytes: number;
+    maxReferencesPerRequest: number;
+  };
   providerId: string;
   providerLabel: string;
   modelId: string;
@@ -116,7 +151,20 @@ export interface MediaModel {
   defaultDuration?: number;
   defaultResolution?: string;
   durationResolutionMap?: { duration: number[]; resolution: string[] }[];
-  workflowInputs?: Record<string, { type: string; required: boolean; default?: unknown; min?: number; max?: number; min_length?: number; max_length?: number; options?: string[]; option_labels?: Record<string, string> }>;
+  workflowInputs?: Record<
+    string,
+    {
+      type: string;
+      required: boolean;
+      default?: unknown;
+      min?: number;
+      max?: number;
+      min_length?: number;
+      max_length?: number;
+      options?: string[];
+      option_labels?: Record<string, string>;
+    }
+  >;
   requiresReferenceMedia?: boolean;
   taskRecovery?: boolean;
   audio?: boolean | "optional" | "native";
@@ -133,6 +181,8 @@ export interface MediaGenerationRequest {
   providerId: string;
   modelId: string;
   prompt: string;
+  text?: string;
+  audio?: string;
   outputDirectory?: string;
   images?: MediaReference[];
   referenceImageUrls?: string[];
@@ -157,8 +207,13 @@ export interface MediaGenerationRequest {
   language?: string;
   format?: string;
   sampleRate?: number;
-  mode?: "singleImage" | "startEndRequired" | "endFrameOptional" | "startFrameOptional" | "text"
-    | (`${"image" | "video" | "audio"}Reference:${number}`)[];
+  mode?:
+    | "singleImage"
+    | "startEndRequired"
+    | "endFrameOptional"
+    | "startFrameOptional"
+    | "text"
+    | `${"image" | "video" | "audio"}Reference:${number}`[];
 }
 
 export interface GeneratedMedia {
@@ -173,13 +228,26 @@ export interface VideoTaskStatus {
   operationId: string;
   providerId: string;
   modelId: string;
-  phase: "prepared" | "submitting" | "queued" | "in_progress" | "downloading" | "postprocessing" | "failed" | "completed";
+  phase:
+    | "prepared"
+    | "submitting"
+    | "queued"
+    | "in_progress"
+    | "downloading"
+    | "postprocessing"
+    | "failed"
+    | "completed";
   taskId?: string;
   progress?: number;
   error?: string;
   running: boolean;
   result?: GeneratedMedia[];
-  continuation?: { status: "running" | "applied" | "skipped"; message?: string; originalPath?: string; originalAssetId?: string };
+  continuation?: {
+    status: "running" | "applied" | "skipped";
+    message?: string;
+    originalPath?: string;
+    originalAssetId?: string;
+  };
   updatedAt: number;
 }
 
@@ -189,7 +257,18 @@ export interface ImageTaskStatus {
   operationId: string;
   providerId: string;
   modelId: string;
-  phase: "prepared" | "submitting" | "accepted" | "queued" | "processing" | "reconciling" | "settling" | "downloading" | "failed" | "expired" | "completed";
+  phase:
+    | "prepared"
+    | "submitting"
+    | "accepted"
+    | "queued"
+    | "processing"
+    | "reconciling"
+    | "settling"
+    | "downloading"
+    | "failed"
+    | "expired"
+    | "completed";
   taskId?: string;
   retryAt?: number;
   error?: string;
@@ -204,7 +283,10 @@ export interface MediaContext {
   generateVideo(request: MediaGenerationRequest, signal?: AbortSignal): Promise<GeneratedMedia[]>;
   generateAudio(request: MediaGenerationRequest, signal?: AbortSignal): Promise<GeneratedMedia[]>;
   getVideoTask(outputDirectory: string): Promise<VideoTaskStatus | null>;
-  resumeVideoTask(request: { outputDirectory: string; operationId: string }, signal?: AbortSignal): Promise<GeneratedMedia[]>;
+  resumeVideoTask(
+    request: { outputDirectory: string; operationId: string },
+    signal?: AbortSignal,
+  ): Promise<GeneratedMedia[]>;
 }
 
 export interface QuestionField {
@@ -247,10 +329,24 @@ export type SkillLocation = { name: string; scope?: SkillScope; path?: string };
 export type SkillDocument = { name: string; scope: SkillScope; path: string; content: string };
 
 export interface SkillContext {
-  list(scope?: SkillScope): { name: string; description: string; scope: SkillScope; filePath: string; disableModelInvocation: boolean }[];
+  list(
+    scope?: SkillScope,
+  ): {
+    name: string;
+    description: string;
+    scope: SkillScope;
+    filePath: string;
+    disableModelInvocation: boolean;
+  }[];
   read(request: SkillLocation, signal?: AbortSignal): Promise<SkillDocument>;
-  create(request: SkillLocation & { content: string }, signal?: AbortSignal): Promise<Omit<SkillDocument, "content">>;
-  update(request: SkillLocation & { content: string }, signal?: AbortSignal): Promise<Omit<SkillDocument, "content">>;
+  create(
+    request: SkillLocation & { content: string },
+    signal?: AbortSignal,
+  ): Promise<Omit<SkillDocument, "content">>;
+  update(
+    request: SkillLocation & { content: string },
+    signal?: AbortSignal,
+  ): Promise<Omit<SkillDocument, "content">>;
 }
 
 export interface ToolFiles {
@@ -268,10 +364,30 @@ export interface ToolFiles {
 }
 
 export type ClientFileDirectory = { id: string; name: string };
-export type ClientFileRequest = { action: "list" | "read"; path: string; cursor?: string; offset?: number; revision?: string };
+export type ClientFileRequest = {
+  action: "list" | "read";
+  path: string;
+  cursor?: string;
+  offset?: number;
+  revision?: string;
+};
 export type ClientFileResult =
-  | { action: "list"; path: string; entries: { name: string; type: "file" | "directory" }[]; cursor?: string }
-  | { action: "read"; path: string; text: string; offset: number; nextOffset: number | null; size: number; revision: string; encoding: string };
+  | {
+      action: "list";
+      path: string;
+      entries: { name: string; type: "file" | "directory" }[];
+      cursor?: string;
+    }
+  | {
+      action: "read";
+      path: string;
+      text: string;
+      offset: number;
+      nextOffset: number | null;
+      size: number;
+      revision: string;
+      encoding: string;
+    };
 export interface ClientFileContext {
   directory: ClientFileDirectory;
   ownerId: string;
@@ -283,8 +399,13 @@ export interface ToolContext {
   clientFiles?: ClientFileContext;
   assets?: { execute: ToolDefinition["execute"] };
   browser?: {
-    execute(sessionId: string, args: Record<string, unknown>, config: Record<string, unknown>, signal?: AbortSignal,
-      onUpdate?: Parameters<ToolDefinition["execute"]>[3]): ReturnType<ToolDefinition["execute"]>;
+    execute(
+      sessionId: string,
+      args: Record<string, unknown>,
+      config: Record<string, unknown>,
+      signal?: AbortSignal,
+      onUpdate?: Parameters<ToolDefinition["execute"]>[3],
+    ): ReturnType<ToolDefinition["execute"]>;
   };
   ffmpeg(signal?: AbortSignal): Promise<FfmpegFactory>;
   media?: MediaContext;
@@ -296,9 +417,15 @@ export interface ToolContext {
   files: ToolFiles;
   resolvePath(path: string, readOnly?: boolean): Promise<string>;
   writeFile(path: string, content: string): Promise<void>;
-  sdk: Pick<typeof import("@earendil-works/pi-coding-agent"),
-    "defineTool" | "createReadToolDefinition" | "createWriteToolDefinition" |
-    "createEditToolDefinition" | "createLsToolDefinition" | "detectSupportedImageMimeTypeFromFile">;
+  sdk: Pick<
+    typeof import("@earendil-works/pi-coding-agent"),
+    | "defineTool"
+    | "createReadToolDefinition"
+    | "createWriteToolDefinition"
+    | "createEditToolDefinition"
+    | "createLsToolDefinition"
+    | "detectSupportedImageMimeTypeFromFile"
+  >;
 }
 
 export interface ToolPlugin {
