@@ -33,7 +33,7 @@ const canonicalCatalogSchema = z.object({
 });
 const catalogReferenceSchema = z.object({
   kind: z.enum(["image", "video", "audio"]),
-  max_count: z.number().int().nonnegative(), required: z.boolean().optional(), requires_visual: z.boolean().optional(),
+  max_count: z.number().int().nonnegative().default(0), required: z.boolean().optional(), requires_visual: z.boolean().optional(),
 });
 const wireCatalogSchema = z.object({
   audio_operation: z.string().optional(),
