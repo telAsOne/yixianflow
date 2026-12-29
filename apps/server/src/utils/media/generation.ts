@@ -240,7 +240,7 @@ async function generateMediaResult(
       const audios = request.audios?.length ?? 0;
       if (images > limits.max_images || videos > limits.max_videos || audios > limits.max_audios ||
         limits.max_total && images + videos + audios > limits.max_total) invalid("参考素材超过当前规格上限");
-      if (catalog.referenceVideo !== (videos > 0)) invalid(catalog.referenceVideo ? "当前规格必须提供参考视频" : "请选择支持视频参考的规格");
+      if (catalog.referenceVideo === true && videos === 0) invalid("当前规格必须提供参考视频");
       if (limits.audio_requires_visual && audios && !images && !videos) invalid("参考音频需要搭配图片或视频");
       if (limits.prompt_max && Array.from(request.prompt).length > limits.prompt_max || new TextEncoder().encode(request.prompt).length > 64000)
         invalid("提示词超过当前规格上限");

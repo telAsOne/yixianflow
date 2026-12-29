@@ -220,7 +220,8 @@ async function createSnapshot(context: ProviderContext, base: string, headers: R
     const catalog = model.catalog;
     if (!catalog || typeof duration !== "number" || !Number.isSafeInteger(duration) || duration <= 0 || duration > 3600)
       throw new Error("当前视频规格不可用，请刷新模型");
-    if (request.continuation || request.firstFrame || request.lastFrame || catalog.referenceVideo !== !!videos.length)
+    if (request.continuation || request.firstFrame || request.lastFrame || videos.length > catalog.limits.max_videos ||
+      catalog.referenceVideo === true && !videos.length)
       throw new Error("视频参考与当前规格不匹配");
     return { base, body: {
       model: request.model, prompt: request.prompt, seconds: duration, resolution: catalog.resolution || undefined,
