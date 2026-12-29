@@ -97,8 +97,10 @@ export interface MediaModel {
     catalog?: {
       audioOperation?: string;
       billingUnit: "per_second" | "per_request" | "per_image" | "per_10k_characters";
-      resolution: string;
-      referenceVideo: boolean;
+      /** 未声明时保持缺省，不推断输出分辨率。 */
+      resolution?: string;
+      /** 仅表示是否必须提供参考视频；是否支持视频参考由 limits.max_videos 表示。 */
+      referenceVideo?: boolean;
       limits: {
         max_images: number;
         max_videos: number;

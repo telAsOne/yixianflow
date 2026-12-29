@@ -20,16 +20,60 @@ const videoInputRuleSchema = z.object({
   min_length: z.number().int().nonnegative().optional(), max_length: z.number().int().nonnegative().optional(),
   options: z.array(z.string()).optional(), option_labels: z.record(z.string(), z.string()).optional(),
 });
-const catalogSchema = z.object({
+const catalogLimitsSchema = z.object({
+  max_images: z.number().int().nonnegative(), max_videos: z.number().int().nonnegative(), max_audios: z.number().int().nonnegative(),
+  max_total: z.number().int().positive().optional(), prompt_max: z.number().int().positive().optional(),
+  ratios: z.array(z.string()).optional(), audio_requires_visual: z.boolean().optional(),
+});
+const canonicalCatalogSchema = z.object({
   audioOperation: z.string().optional(),
   billingUnit: z.enum(["per_second", "per_image", "per_request", "per_10k_characters"]),
-  resolution: z.string().max(64), referenceVideo: z.boolean(),
-  limits: z.object({
-    max_images: z.number().int().nonnegative(), max_videos: z.number().int().nonnegative(), max_audios: z.number().int().nonnegative(),
-    max_total: z.number().int().positive().optional(), prompt_max: z.number().int().positive().optional(),
-    ratios: z.array(z.string()).optional(), audio_requires_visual: z.boolean().optional(),
-  }),
+  resolution: z.string().max(64).optional(), referenceVideo: z.boolean().optional(),
+  limits: catalogLimitsSchema,
 });
+const catalogReferenceSchema = z.object({
+  kind: z.enum(["image", "video", "audio"]),
+  max_count: z.number().int().nonnegative(), required: z.boolean().optional(), requires_visual: z.boolean().optional(),
+});
+const wireCatalogSchema = z.object({
+  audio_operation: z.string().optional(),
+  billing_unit: z.enum(["per_second", "per_image", "per_request", "per_10k_characters"]),
+  resolution: z.string().max(64).optional(), reference_video: z.boolean().optional(),
+  aspect_ratios: z.array(z.string()).optional(), prompt_max: z.number().int().positive().optional(),
+  max_reference_items: z.number().int().positive().optional(),
+  references: z.array(catalogReferenceSchema).optional(),
+}).superRefine((catalog, context) => {
+  const kinds = new Set<string>();
+  catalog.references?.forEach((reference, index) => {
+    if (kinds.has(reference.kind)) context.addIssue({ code: "custom", path: ["references", index, "kind"], message: "平台模型参考素材类型重复" });
+    kinds.add(reference.kind);
+    if (reference.required && reference.max_count === 0)
+      context.addIssue({ code: "custom", path: ["references", index, "max_count"], message: "必选参考素材的数量上限不能为零" });
+  });
+});
+const catalogSchema = z.union([
+  canonicalCatalogSchema,
+  wireCatalogSchema.transform((catalog): z.output<typeof canonicalCatalogSchema> => {
+    const references = catalog.references ?? [];
+    const audio = references.find(reference => reference.kind === "audio");
+    const image = references.find(reference => reference.kind === "image");
+    const video = references.find(reference => reference.kind === "video");
+    const referenceVideo = video?.required ?? catalog.reference_video;
+    return {
+      ...(catalog.audio_operation !== undefined ? { audioOperation: catalog.audio_operation } : {}),
+      billingUnit: catalog.billing_unit,
+      ...(catalog.resolution !== undefined ? { resolution: catalog.resolution } : {}),
+      ...(referenceVideo !== undefined ? { referenceVideo } : {}),
+      limits: {
+        max_images: image?.max_count ?? 0, max_videos: video?.max_count ?? 0, max_audios: audio?.max_count ?? 0,
+        ...(catalog.max_reference_items !== undefined ? { max_total: catalog.max_reference_items } : {}),
+        ...(catalog.prompt_max !== undefined ? { prompt_max: catalog.prompt_max } : {}),
+        ...(catalog.aspect_ratios !== undefined ? { ratios: catalog.aspect_ratios } : {}),
+        ...(audio?.requires_visual !== undefined ? { audio_requires_visual: audio.requires_visual } : {}),
+      },
+    };
+  }),
+]);
 export const modelSchema = z.object({
   catalog: catalogSchema.optional(),
   id: z.string().min(1).max(200), label: z.string().min(1).max(200),
