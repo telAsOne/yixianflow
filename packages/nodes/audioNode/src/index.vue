@@ -118,14 +118,32 @@
         aria-label="朗读文本"
         :disabled="generating"
       />
-      <el-input
-        v-for="field in parameterFields"
-        :key="field"
-        v-model="parameters[field]"
-        :placeholder="field"
-        :aria-label="field"
-        :disabled="generating"
-      />
+      <template v-for="field in parameterFields" :key="field">
+        <el-select
+          v-if="field === 'mode'"
+          v-model="parameters[field]"
+          :aria-label="field"
+          :disabled="generating"
+        >
+          <el-option v-for="option in parameterOptions(field)" :key="option" :label="option" :value="option" />
+        </el-select>
+        <el-select
+          v-else-if="field === 'instrumental'"
+          v-model="parameters[field]"
+          :aria-label="field"
+          :disabled="generating"
+        >
+          <el-option label="有歌词" value="false" />
+          <el-option label="纯伴奏" value="true" />
+        </el-select>
+        <el-input
+          v-else
+          v-model="parameters[field]"
+          :placeholder="field"
+          :aria-label="field"
+          :disabled="generating"
+        />
+      </template>
       <input
         ref="referenceInput"
         class="fileInput"
@@ -138,6 +156,14 @@
       />
       <el-button :disabled="generating" @click="referenceInput?.click()">选择参考素材</el-button>
       <div class="referenceUrl">
+        <el-select
+          v-model="referenceField"
+          aria-label="参考素材类型"
+          :disabled="generating || !referenceFields.length"
+          placeholder="素材类型"
+        >
+          <el-option v-for="field in referenceFields" :key="field" :label="field" :value="field" />
+        </el-select>
         <el-input
           v-model="referenceUrl"
           type="url"
@@ -187,7 +213,7 @@
 import { validateMediaFiles } from "@toonflow/node-shared/mediaLimits";
 import { useMediaPreview } from "@toonflow/node-shared/useMediaPreview";
 import mediaPreviewStatus from "@toonflow/node-shared/mediaPreviewStatus";
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import { IconMusic, IconUpload, IconTransfer, IconScissors, IconGauge } from "@tabler/icons-vue";
 import { ElButton, ElMessage } from "element-plus";
 import {
@@ -253,21 +279,39 @@ const selectedModel = computed(() =>
 );
 const parameterFields = computed(() => {
   const operation = selectedModel.value?.pricing?.catalog?.audioOperation;
-  if (operation === "vocal_song") return ["title", "style", "voice_prompt"];
-  if (
-    ["voice_text", "speech_doubao", "speech_byteplus", "voice_video", "voice_translation"].includes(
-      operation ?? "",
-    )
-  )
-    return ["voice", "language", "speed"];
-  if (["music", "generate"].includes(operation ?? ""))
-    return ["style", "title", "voice", "language", "instrumental", "seconds"];
-  if (["seed_reading", "seed_dubbing"].includes(operation ?? "")) return ["mode", "seconds"];
-  if (operation === "mimo") return ["mode", "voice", "language", "speed", "maximum_seconds"];
-  if (operation === "song")
-    return ["style", "title", "voice", "language", "source_task_id", "source_index", "continue_at"];
-  return [];
+  const fields: Record<string, string[]> = {
+    voice_text: ["seconds"],
+    voice_translation: ["language"],
+    music: ["seconds"],
+    speech_doubao: ["voice", "language"],
+    speech_byteplus: ["voice"],
+    seed_reading: ["voice", "mode"],
+    seed_dubbing: ["voice", "mode"],
+    index: ["voice", "maximum_seconds", "emotion"],
+    mimo: ["mode", "maximum_seconds", "voice", "style", "voice_prompt", "language"],
+    asr: ["maximum_seconds", "language"],
+    song: ["instrumental", "source_task_id", "source_index", "continue_at", "style", "title"],
+    vocal_song: ["title", "style"],
+    generate: ["instrumental", "style", "title"],
+    stems: ["source_task_id", "source_index"],
+    concat: ["source_task_id", "source_index"],
+    speed: ["source_task_id", "source_index", "speed"],
+    crop: ["source_task_id", "source_index", "range_start", "range_end"],
+    fade: ["source_task_id", "source_index", "fade_in", "fade_out"],
+    instrumental: ["source_task_id", "source_index", "style", "title"],
+    cover: ["source_task_id", "source_index", "style", "title"],
+    vocals: ["source_task_id", "source_index", "style", "title"],
+  };
+  return fields[operation ?? ""] ?? [];
 });
+function parameterOptions(field: string) {
+  const operation = selectedModel.value?.pricing?.catalog?.audioOperation;
+  if (field !== "mode") return [];
+  if (operation === "mimo") return ["tts", "voice_design", "voice_clone", "asr"];
+  if (operation === "seed_reading" || operation === "seed_dubbing")
+    return ["text-reading", "omni-dubbing"];
+  return [];
+}
 const generating = ref(false);
 const generationController = ref<AbortController>();
 const prompt = computed({
@@ -294,6 +338,19 @@ const references = computed({
     data.value.audioReferences = value;
   },
 });
+const referenceFields = computed(() => {
+  const limits = selectedModel.value?.pricing?.catalog?.limits;
+  if (!limits) return [];
+  const counts = {
+    images: references.value.filter((item) => item.mediaType === "image").length,
+    videos: references.value.filter((item) => item.mediaType === "video").length,
+    audios: references.value.filter((item) => item.mediaType === "audio").length,
+  };
+  return (["images", "videos", "audios"] as const).filter((field) => {
+    const maximum = field === "images" ? limits.max_images : field === "videos" ? limits.max_videos : limits.max_audios;
+    return maximum > counts[field];
+  });
+});
 const audioModel = computed({
   get: () => data.value.model,
   set: (value) => {
@@ -301,6 +358,10 @@ const audioModel = computed({
   },
 });
 const referenceUrl = ref("");
+const referenceField = ref<"images" | "videos" | "audios">("images");
+watch(referenceFields, (fields) => {
+  if (!fields.includes(referenceField.value)) referenceField.value = fields[0] ?? "images";
+}, { immediate: true });
 const referenceInput = ref<HTMLInputElement>();
 const fileInput = ref<HTMLInputElement>();
 const uploading = ref(false);
@@ -342,16 +403,8 @@ async function selectReferences(event: Event) {
 
 async function importReference() {
   if (!selectedModel.value?.pricing?.catalog || !referenceUrl.value.trim()) return;
-  const limits = selectedModel.value.pricing.catalog.limits;
-  const field =
-    limits.max_videos > references.value.filter((item) => item.mediaType === "video").length
-      ? "videos"
-      : limits.max_audios > references.value.filter((item) => item.mediaType === "audio").length
-        ? "audios"
-        : limits.max_images > references.value.filter((item) => item.mediaType === "image").length
-          ? "images"
-          : "";
-  if (!field) return void ElMessage.error("当前模型不接受更多参考素材");
+  const field = referenceField.value;
+  if (!referenceFields.value.includes(field)) return void ElMessage.error("当前模型不接受更多此类参考素材");
   try {
     const response = await fetch("/api/video-studio/media/import", {
       method: "POST",
@@ -423,7 +476,8 @@ async function generate() {
   try {
     const { directory } = await files.getWorkspaceFiles().list();
     let audioData: string | undefined;
-    if (operation === "asr") {
+    const asrMode = operation === "asr" || operation === "mimo" && parameters.value.mode === "asr";
+    if (asrMode) {
       const reference = audioFiles[0];
       if (!reference || !["audio/wav", "audio/x-wav"].includes(reference.mimeType))
         throw new Error("语音转写需要 WAV 文件");
@@ -450,7 +504,7 @@ async function generate() {
         audio: audioData,
         images: imageFiles,
         videos: videoFiles,
-        audios: operation === "asr" ? [] : audioFiles,
+        audios: asrMode ? [] : audioFiles,
         other: Object.fromEntries(
           Object.entries(parameters.value)
             .map(([name, value]) => [
@@ -458,6 +512,10 @@ async function generate() {
               name === "speed" ||
               name === "seconds" ||
               name === "maximum_seconds" ||
+              name === "range_start" ||
+              name === "range_end" ||
+              name === "fade_in" ||
+              name === "fade_out" ||
               name === "source_index" ||
               name === "continue_at"
                 ? Number(value)
